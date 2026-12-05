@@ -118,34 +118,36 @@ owner manages them through. Bia stays the agent.
 
 ## On disk
 
-Everything lives in Bia's own folder, `~/.bia` (or `$BIA_HOME`):
-
 ```
-~/.bia/
-  config.php       Bia's config, plus 'telegram' => ['token' => ...]
-  bia.sqlite       Bia's sessions: Telegram chats among them
+~/.bia/                Bia's folder: settings and state, never worked in
+  config.php           Bia's settings: the model, its providers and keys
+  biabot.php           biabot's settings: telegram (token, owner, format),
+                       workspace, model, effort, idle, bia
+  bia.sqlite           Bia's sessions: Telegram chats among them
   telegram/
-    state.sqlite   owner, pairing code, update offset; by chat: session id, turn in progress; the reminders
-    mcp-<chat>.json  the reminders tool, for that chat's Bia (--mcp-config)
-    workspace/     where Bia starts and keeps files
-      AGENTS.md    Telegram style: short replies, plain words, narrow tables
+    state.sqlite       owner, pairing code, update offset; by chat: session,
+                       turn in progress; the reminders
+    mcp-<chat>.json    the reminders tool, for that chat's Bia (--mcp-config)
+    biabot.log         what the service says
+~/biabot/              the workspace: where Bia works for the bot
+  AGENTS.md            Telegram manners: short replies, plain words
+  inbox/<day>/         files and photos sent to the bot
 ```
 
-One config, one memory, one session list. Bia counts `telegram.token` among
-its secrets, as it does model keys, so it is hidden from command output. A
-Telegram chat continues at the desk with `bia resume <id>`.
+One memory, one session list with the terminal. A Telegram chat continues
+at the desk with `bia resume <id>`. biabot's own file keeps biabot apart
+from Bia's settings: Bia knows nothing of it.
 
 ## Setup and running
 
-`telegram` in Bia's config takes `token`, and optionally `workspace`
-(`~/.bia/telegram/workspace`), `bia`, the command that runs Bia (`bia`), and
-`idle`, the seconds a quiet chat keeps its Bia (600).
+`~/.bia/biabot.php` takes `telegram.token`, and optionally
+`telegram.owner`, `telegram.format`, `workspace` (`~/biabot`), `model`,
+`effort`, `bia`, the command that runs Bia (`bia`), and `idle`, the seconds
+a quiet chat keeps its Bia (600).
 
 - Bia is set up first (`bia doctor` passes); biabot has no model settings.
-- `biabot init` asks for the bot token from @BotFather, sets
-  `telegram.token` in `~/.bia/config.php` (the rest of the file left as
-  written, as Bia's own `/model` does), and prints a pairing code. The first person to send the code becomes the
-  owner; everyone else is ignored.
+- `biabot setup` (or `biabot init <token>`) keeps the bot token in
+  `~/.bia/biabot.php`, made from a template that shows each setting.
 - `biabot` runs in the foreground. `biabot service` writes and starts a
   systemd user unit that keeps it running on Linux (with
   `loginctl enable-linger`, so it runs logged out); a launchd agent on macOS.

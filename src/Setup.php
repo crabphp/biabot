@@ -70,12 +70,13 @@ final class Setup
 
     /**
      * The bot's token: the one kept, or one pasted from @BotFather, checked
-     * with Telegram and kept in Bia's config.
+     * with Telegram and kept in biabot's own settings, ~/.bia/biabot.php.
      *
      * @return array{Telegram, string}|null The bot, and its name.
      */
     private function token(Cancellation $cancellation): ?array
     {
+        Settings::migrate();
         $kept = trim((string) (self::telegram()['token'] ?? ''));
         if ($kept !== '') {
             $name = $this->name(new Telegram($kept), $cancellation);
@@ -103,7 +104,7 @@ final class Setup
                 $this->fail('Telegram does not know that token.');
                 continue;
             }
-            ConfigFile::keepToken(Settings::file(), $token);
+            ConfigFile::set(Settings::file(), ['telegram', 'token'], $token);
             $this->ok("Your bot is @{$name}");
             return [$telegram, $name];
         }
@@ -187,7 +188,7 @@ final class Setup
      */
     private static function bia(): ?array
     {
-        $bia = self::telegram()['bia'] ?? 'bia';
+        $bia = Settings::values()['bia'] ?? 'bia';
         $command = is_array($bia) ? array_values(array_map(strval(...), $bia)) : [(string) $bia];
         $program = $command[0] ?? '';
         if (str_contains($program, '/')) {
@@ -202,15 +203,13 @@ final class Setup
     }
 
     /**
-     * The `telegram` part of Bia's config, as it is now.
+     * The Telegram part of biabot's settings, as they are now.
      *
      * @return array<string, mixed>
      */
     private static function telegram(): array
     {
-        $file = Settings::file();
-        $values = is_file($file) ? (static fn (string $file): mixed => require $file)($file) : [];
-        return is_array($values) && is_array($values['telegram'] ?? null) ? $values['telegram'] : [];
+        return Settings::values()['telegram'];
     }
 
     /**

@@ -16,7 +16,7 @@ use Crab\Engine\EventLoop\StreamSelectEventLoop;
  */
 final class Application
 {
-    public const VERSION = '0.1.2';
+    public const VERSION = '0.2.0';
 
     /**
      * @param list<string> $arguments
@@ -100,6 +100,7 @@ final class Application
         }
         $name = self::loop(static fn (): string => (string) ((new Telegram($token))->call('getMe')['username'] ?? ''));
         $file = Settings::file();
+        Settings::migrate();
         ConfigFile::keepToken($file, $token);
         fwrite(STDOUT, "Kept the token for @{$name} in {$file}.\nRun biabot, then pair your Telegram account with the code it shows.\n");
         return 0;
@@ -166,12 +167,12 @@ final class Application
             Usage:
               biabot setup        Set it all up: the model, the bot, your account, the service
               biabot              Run the bot: Telegram in, Bia out
-              biabot init [token] Keep a bot token from @BotFather in Bia's config
+              biabot init [token] Keep a bot token from @BotFather in ~/.bia/biabot.php
               biabot service      Keep it running: systemd on Linux, launchd on macOS
               biabot --version
 
-            Bia must be set up first (bia doctor). Settings live in Bia's config,
-            ~/.bia/config.php, under 'telegram': token, workspace, bia, idle.
+            Its settings are in ~/.bia/biabot.php; Bia's, the model and its keys,
+            in ~/.bia/config.php. The bot works in ~/biabot.
             TEXT;
     }
 }

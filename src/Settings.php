@@ -5,18 +5,11 @@ declare(strict_types=1);
 namespace Biabot;
 
 /**
- * What biabot is set up with: the `telegram` part of Bia's own config,
- * `~/.bia/config.php` (or `$BIA_HOME/config.php`), beside the model keys.
- *
- *     'telegram' => [
- *         'token' => '123456:ABC…',        // from @BotFather
- *         'workspace' => '~/Assistant',     // where Bia works; ~/.bia/telegram/workspace when left out
- *         'bia' => 'bia',                   // the command that runs Bia
- *         'idle' => 600,                    // seconds a quiet conversation keeps its Bia
- *         'owner' => 123456789,             // your Telegram user id: no pairing needed
- *         'format' => 'classic',            // or 'rich', Telegram's rich messages: headings and tables
- *         'model' => 'openai/gpt-5',        // the bot's own model, and 'effort'; Bia's when left out
- *     ],
+ * What biabot is set up with: its own file, `~/.bia/biabot.php` (or
+ * `$BIA_HOME/biabot.php`), beside Bia's config, which keeps the model and
+ * its keys. `biabot setup` writes it from a template that shows each
+ * setting; the `telegram` part of Bia's config.php, where 0.1 kept them,
+ * is still read until setup moves it.
  */
 final readonly class Settings
 {
@@ -43,31 +36,90 @@ final readonly class Settings
 
     public static function file(?string $home = null): string
     {
-        return ($home ?? self::home()) . '/config.php';
+        return ($home ?? self::home()) . '/biabot.php';
     }
 
     public static function load(?string $home = null): self
     {
         $home ??= self::home();
-        $file = self::file($home);
-        $values = is_file($file) ? (static fn (string $file): mixed => require $file)($file) : [];
-        $telegram = is_array($values) && is_array($values['telegram'] ?? null) ? $values['telegram'] : [];
+        $values = self::values($home);
+        $telegram = $values['telegram'];
         $token = trim((string) ($telegram['token'] ?? ''));
         if ($token === '') {
-            throw new \RuntimeException("No bot token yet: run biabot init, or set telegram.token in {$file}.");
+            throw new \RuntimeException('No bot token yet: run biabot setup, or set telegram.token in ' . self::file($home) . '.');
         }
-        $bia = $telegram['bia'] ?? 'bia';
+        $bia = $values['bia'] ?? 'bia';
         return new self(
             $token,
             $home,
-            self::expand((string) ($telegram['workspace'] ?? $home . '/telegram/workspace')),
+            self::expand((string) ($values['workspace'] ?? '~/biabot')),
             is_array($bia) ? array_values(array_map(strval(...), $bia)) : [self::expand((string) $bia)],
-            max(10.0, (float) ($telegram['idle'] ?? 600)),
+            max(10.0, (float) ($values['idle'] ?? 600)),
             is_numeric($telegram['owner'] ?? null) ? (int) $telegram['owner'] : null,
             ($telegram['format'] ?? 'classic') === 'rich',
-            is_string($telegram['model'] ?? null) && $telegram['model'] !== '' ? $telegram['model'] : null,
-            is_string($telegram['effort'] ?? null) && $telegram['effort'] !== '' ? $telegram['effort'] : null,
+            is_string($values['model'] ?? null) && $values['model'] !== '' ? $values['model'] : null,
+            is_string($values['effort'] ?? null) && $values['effort'] !== '' ? $values['effort'] : null,
         );
+    }
+
+    /**
+     * The settings as written: biabot's own file over the `telegram` part of
+     * Bia's config.php, where 0.1 kept them, all in it then.
+     *
+     * @return array{telegram: array<string, mixed>}&array<string, mixed>
+     */
+    public static function values(?string $home = null): array
+    {
+        $home ??= self::home();
+        $own = self::read(self::file($home));
+        $legacy = self::read($home . '/config.php')['telegram'] ?? [];
+        $legacy = is_array($legacy) ? $legacy : [];
+        $telegram = is_array($own['telegram'] ?? null) ? $own['telegram'] : [];
+        foreach (['token', 'owner', 'format'] as $key) {
+            if (!array_key_exists($key, $telegram) && array_key_exists($key, $legacy)) {
+                $telegram[$key] = $legacy[$key];
+            }
+        }
+        foreach (['model', 'effort', 'workspace', 'idle', 'bia'] as $key) {
+            if (!array_key_exists($key, $own) && array_key_exists($key, $legacy)) {
+                $own[$key] = $legacy[$key];
+            }
+        }
+        return ['telegram' => $telegram] + $own;
+    }
+
+    /**
+     * Writes biabot's own file when there is none, with what Bia's config
+     * kept for it before: from then on, that file is the one read.
+     */
+    public static function migrate(?string $home = null): void
+    {
+        $home ??= self::home();
+        $file = self::file($home);
+        if (is_file($file)) {
+            return;
+        }
+        $values = self::values($home);
+        ConfigFile::ensure($file);
+        foreach ($values['telegram'] as $key => $value) {
+            if (is_scalar($value)) {
+                ConfigFile::set($file, ['telegram', (string) $key], $value);
+            }
+        }
+        foreach (['model', 'effort', 'workspace', 'idle', 'bia'] as $key) {
+            if (is_scalar($values[$key] ?? null)) {
+                ConfigFile::set($file, [$key], $values[$key]);
+            }
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function read(string $file): array
+    {
+        $values = is_file($file) ? (static fn (string $file): mixed => require $file)($file) : [];
+        return is_array($values) ? $values : [];
     }
 
     /** Where biabot keeps its own few rows: the owner, the update offset, each chat's session, the reminders. */

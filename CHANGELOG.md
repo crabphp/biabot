@@ -1,7 +1,13 @@
 # Changelog
 
-## 0.1.2 (2026-12-05)
+## 0.2.0 (2026-12-05)
 
+- biabot's settings are a file of its own, `~/.bia/biabot.php`, made by
+  setup from a template that shows each one, the Telegram ones under
+  `telegram`; Bia's config keeps the model and its keys. What 0.1 kept in
+  Bia's config is read, and moved by the next `biabot setup`.
+- The bot works in `~/biabot`, a folder of yours, not inside `~/.bia`:
+  what you send it lands in its `inbox`.
 - The service writes its log to `~/.bia/telegram/biabot.log` on Linux
   too, as on macOS: Ubuntu keeps no journal of a user's own services.
 - Setup does not show the bot's token as it is pasted.
