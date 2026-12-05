@@ -91,7 +91,15 @@ final readonly class Settings
     public static function self(): array
     {
         if (PHP_SAPI === 'micro') {
-            return [(string) (realpath(PHP_BINARY) ?: PHP_BINARY)];
+            // The binary is its own PHAR: PHP_BINARY says nothing there, the running file does.
+            $self = \Phar::running(false);
+            if ($self === '' && is_link('/proc/self/exe')) {
+                $self = (string) readlink('/proc/self/exe');
+            }
+            if ($self === '') {
+                throw new \RuntimeException('biabot cannot tell where its binary is.');
+            }
+            return [$self];
         }
         $phar = \Phar::running(false);
         return [PHP_BINARY, $phar !== '' ? $phar : (string) realpath(dirname(__DIR__) . '/bin/biabot')];

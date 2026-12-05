@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 (2026-12-05)
+
+- The binary finds itself: its service and the reminders tool Bia starts
+  ran an empty command, as PHP names no binary inside one. Run
+  `biabot setup` again to write the service anew.
+- Setup keeps the service running after you log out of a server
+  (`loginctl enable-linger`).
+
 ## 0.1.0 (2026-12-05)
 
 The first release: Bia on Telegram.
