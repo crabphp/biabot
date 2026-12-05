@@ -82,6 +82,25 @@ final class Service
         throw new \RuntimeException('biabot service knows systemd (Linux) and launchd (macOS). Elsewhere, keep `biabot` running yourself.');
     }
 
+    /**
+     * Whether systemd keeps the user's services running while they are
+     * logged out, as on a server reached by SSH: asked for when it does
+     * not, which most systems allow a user for themselves. Null where there
+     * is no such thing (macOS: an agent runs while the user is logged in).
+     */
+    public static function linger(): ?bool
+    {
+        if (!self::systemd()) {
+            return null;
+        }
+        $user = (string) (posix_getpwuid(posix_geteuid())['name'] ?? getenv('USER'));
+        if (trim((string) shell_exec('loginctl show-user ' . escapeshellarg($user) . ' -p Linger --value 2>/dev/null')) === 'yes') {
+            return true;
+        }
+        self::run(['loginctl', 'enable-linger', $user], quiet: true);
+        return trim((string) shell_exec('loginctl show-user ' . escapeshellarg($user) . ' -p Linger --value 2>/dev/null')) === 'yes';
+    }
+
     /** Stops the service, as while setup reads the bot's messages itself; null when there is none. */
     public static function stop(): ?bool
     {

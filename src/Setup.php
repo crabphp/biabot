@@ -54,7 +54,12 @@ final class Setup
         $this->step('4. Always on');
         if (Service::supported()) {
             $log = Service::install();
-            $this->ok("Running, and starts again with the machine. Its log: {$log}");
+            $linger = Service::linger();
+            $this->ok('Running, and starts again ' . ($linger === false ? 'when you log in' : 'with the machine') . ". Its log: {$log}");
+            if ($linger === false) {
+                $user = (string) (posix_getpwuid(posix_geteuid())['name'] ?? 'you');
+                $this->fail("It stops when you log out. To keep it running, have an admin run: sudo loginctl enable-linger {$user}");
+            }
         } else {
             $this->say('Run biabot, and keep it running, to keep the bot up.');
         }
