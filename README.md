@@ -24,12 +24,14 @@ and it takes it in. Send a photo (a screenshot, a page) and Bia sees it; send
 a file and it is saved in the workspace's `inbox`, for Bia to read. Reply to
 a message, and Bia is told which one. Bia searches the web when your
 model's provider can (`web_search` in Bia's config). Ask it to remind you
-of something, or to do something at a time, once or every day: it writes
-to you then, by itself. When Bia asks a question, the choices are buttons.
+of something, or to do something at a time, once or every day: biabot keeps
+the reminder, and hands it to Bia then, whose answer comes to you by itself.
+`/reminders` lists them, with buttons to pause, resume or cancel each. When Bia asks a question, the choices are buttons.
 `/stop` stops what Bia is doing, `/new` starts a new conversation,
 `/format` switches replies between classic and rich messages, and
-`/status` shows the model, session, workspace, Bia's process and the last
-error.
+`/status` shows the model, session, workspace, Bia's process, the reminders
+and the last error. `/model` picks the chat's model and how hard it thinks
+(default, low, high…), with buttons; `/model opus` finds models by name.
 
 A chat is a Bia session like any other: `bia sessions` lists it, and
 `bia resume <id>` continues it at your desk. One Bia at a time works on a

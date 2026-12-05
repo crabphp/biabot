@@ -3,6 +3,14 @@
 // A stand-in for `bia --stdio`: speaks its protocol with scripted answers.
 declare(strict_types=1);
 
+if (($argv[1] ?? '') === 'models') {
+    echo json_encode(['current' => 'fake/one', 'effort' => 'high', 'models' => ['fake/one', 'fake/two', 'other/three'], 'efforts' => ['default', 'low', 'high'], 'errors' => new stdClass()]), "\n";
+    exit(0);
+}
+$option = static function (string $name) use ($argv): ?string {
+    $at = array_search($name, $argv, true);
+    return $at === false ? null : ($argv[$at + 1] ?? null);
+};
 $resume = null;
 foreach ($argv as $i => $argument) {
     if ($argument === '--resume') {
@@ -15,19 +23,6 @@ $out = static function (array $event): void {
 };
 $session = $resume;
 $out(['type' => 'ready', 'session' => $session, 'model' => 'fake/model', 'workspace' => getcwd()]);
-// A task planned for now, as the real Bia runs one when it starts: its words in due.txt.
-if (is_file('due.txt')) {
-    $task = trim((string) file_get_contents('due.txt'));
-    unlink('due.txt');
-    $session ??= 'session-' . getmypid();
-    $out(['type' => 'session', 'id' => $session]);
-    $out(['type' => 'turn', 'by' => 'schedule']);
-    $out(['type' => 'text_delta', 'text' => $task, 'data' => []]);
-    $out(['type' => 'completed', 'text' => '', 'data' => ['finish_reason' => 'stop']]);
-    $out(['type' => 'result', 'text' => $task]);
-    $out(['type' => 'schedule', 'next' => null]);
-    $out(['type' => 'idle']);
-}
 while (($line = fgets(STDIN)) !== false) {
     $input = json_decode($line, true);
     if (($input['type'] ?? '') !== 'message') {
@@ -56,6 +51,14 @@ while (($line = fgets(STDIN)) !== false) {
         usleep(1_600_000); // past a second: the reply is shown, then edited
         $text = 'Echo: slow hello world';
         $out(['type' => 'text_delta', 'text' => ' world', 'data' => []]);
+    } elseif ($text === 'args') {
+        $at = array_search('--mcp-config', $argv, true);
+        $config = $at === false ? null : json_decode((string) file_get_contents($argv[$at + 1]), true);
+        $text = json_encode($config['mcpServers']['biabot']['args'] ?? null);
+        $out(['type' => 'text_delta', 'text' => $text, 'data' => []]);
+    } elseif ($text === 'model') {
+        $text = ($option('--model') ?? '-') . ' ' . ($option('--effort') ?? '-');
+        $out(['type' => 'text_delta', 'text' => $text, 'data' => []]);
     } elseif ($text === 'cwd') {
         $text = getcwd();
         $out(['type' => 'text_delta', 'text' => $text, 'data' => []]);

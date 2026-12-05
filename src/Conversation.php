@@ -27,8 +27,8 @@ final class Conversation
     private ?Task $task = null;
     private bool $working = false;
     private ?string $quiet = null;
-    /** The timer that wakes Bia for the next planned task. */
-    private ?string $alarm = null;
+    /** The model or effort changed while Bia worked: it is let go once done, to start again with them. */
+    private bool $restart = false;
     /** @var array<int, array{message: int, text: string, labels: list<string>, chosen: ?string}> The questions Bia waits on, by id. */
     private array $questions = [];
     private readonly Reply $reply;
@@ -40,11 +40,15 @@ final class Conversation
     private ?string $failure = null;
     private ?float $failedAt = null;
 
+    /**
+     * @param (\Closure(): void)|null $changed Told when Bia may have changed the reminders, or has gone quiet.
+     */
     public function __construct(
         private readonly int $chat,
         private readonly Telegram $telegram,
         private readonly State $state,
         private readonly Settings $settings,
+        private readonly ?\Closure $changed = null,
     ) {
         $format = $state->get("format:{$chat}");
         $this->reply = new Reply($chat, $telegram, $format === null ? $settings->rich : $format === 'rich');
@@ -110,26 +114,6 @@ final class Conversation
     }
 
     /**
-     * Wakes Bia at a time, for a task it planned: started then if it is not
-     * running, it runs what is due itself. Null forgets the alarm.
-     */
-    public function wakeAt(?int $at): void
-    {
-        $loop = EventLoop::current();
-        if ($this->alarm !== null) {
-            $loop->cancel($this->alarm);
-            $this->alarm = null;
-        }
-        if ($at === null) {
-            return;
-        }
-        $this->alarm = $loop->delay(max(0.1, $at - microtime(true) + 1.0), function (): void {
-            $this->alarm = null;
-            $this->start();
-        });
-    }
-
-    /**
      * The owner pressed one of a question's buttons.
      *
      * @return string|null The answer given, or null when that question no longer waits.
@@ -182,12 +166,15 @@ final class Conversation
         if ($this->process !== null) {
             return;
         }
-        $command = [...$this->settings->bia, '--stdio'];
-        if ($this->settings->model !== null) {
-            array_push($command, '--model', $this->settings->model);
+        $command = [...$this->settings->bia, '--stdio', '--mcp-config', $this->tools()];
+        // The chat's own choice (/model), else biabot's, else Bia's.
+        $model = $this->state->get("model:{$this->chat}") ?? $this->settings->model;
+        $effort = $this->state->get("effort:{$this->chat}") ?? $this->settings->effort;
+        if ($model !== null) {
+            array_push($command, '--model', $model);
         }
-        if ($this->settings->effort !== null) {
-            array_push($command, '--effort', $this->settings->effort);
+        if ($effort !== null) {
+            array_push($command, '--effort', $effort);
         }
         $session = $this->state->session($this->chat);
         if ($session !== null) {
@@ -224,6 +211,47 @@ final class Conversation
         });
         $this->process = $process;
         $this->task ??= Task::spawn(EventLoop::current(), $this->handleAll(...));
+    }
+
+    /**
+     * The chat's model or effort changed: Bia starts again with them, now if
+     * it is quiet, else once it is done. The conversation goes on.
+     */
+    public function reconfigure(): void
+    {
+        if ($this->working) {
+            $this->restart = true;
+            return;
+        }
+        $this->close();
+    }
+
+    /** Whether a turn runs, or Bia waits on an answer: a reminder waits for its end. */
+    public function busy(): bool
+    {
+        return $this->working;
+    }
+
+    /**
+     * Biabot's own tools for this chat's Bia, in mcp.json's format: the
+     * reminders, through `biabot mcp`.
+     */
+    private function tools(): string
+    {
+        [$php, $biabot] = Settings::self();
+        $file = dirname($this->settings->state()) . "/mcp-{$this->chat}.json";
+        $config = json_encode(['mcpServers' => ['biabot' => [
+            'command' => $php,
+            'args' => [$biabot, 'mcp', '--chat', (string) $this->chat],
+            'env' => ['BIA_HOME' => $this->settings->home],
+        ]]], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        if (!is_dir(dirname($file))) {
+            mkdir(dirname($file), 0700, true);
+        }
+        if (!is_file($file) || file_get_contents($file) !== $config) {
+            file_put_contents($file, $config);
+        }
+        return $file;
     }
 
     /**
@@ -304,17 +332,17 @@ final class Conversation
                 $this->reply->delta((string) ($event['text'] ?? ''));
                 break;
             case 'turn':
-                // A turn Bia started itself, for a planned task: its reply goes out as any other.
+                // A turn Bia started on its own, as a plugin may have it: its reply goes out as any other.
                 if (!$this->working) {
                     $this->working = true;
                     $this->state->working($this->chat, true);
                     $this->reply->begin();
                 }
                 break;
-            case 'schedule':
-                $next = is_numeric($event['next'] ?? null) ? (int) $event['next'] : null;
-                $this->state->wake($this->chat, $next);
-                $this->wakeAt($next);
+            case 'tool_result':
+                if (str_starts_with((string) ($event['name'] ?? ''), 'mcp__biabot__')) {
+                    ($this->changed)?->__invoke(); // a reminder planned, paused or cancelled
+                }
                 break;
             case 'tool_call':
             case 'web_search':
@@ -367,6 +395,11 @@ final class Conversation
     {
         $this->reply->end();
         $this->working = false;
+        if ($this->restart) {
+            $this->restart = false;
+            $this->close(); // the next message starts it with the model chosen
+        }
+        ($this->changed)?->__invoke(); // a reminder that waited for this turn goes now
         $this->state->working($this->chat, false);
         $this->questions = [];
         $this->stayAwake();

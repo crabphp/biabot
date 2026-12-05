@@ -21,7 +21,10 @@ A Telegram contact that talks, does things and remembers.
 - When Bia asks a question with choices, they are buttons.
 - `/new` starts fresh, `/stop` stops what Bia does, `/format` switches
   between classic and rich messages, `/status` tells the model, session,
-  workspace, Bia's process and the last error. Nothing else to learn.
+  workspace, Bia's process and the last error, `/reminders` lists the
+  reminders with buttons to pause, resume or cancel each, `/model` picks the
+  model and its thinking effort (from `bia models --json`), the chat's
+  choice over `telegram.model`. Nothing else to learn.
 
 ## The one change in Bia: a headless conversation
 
@@ -92,13 +95,26 @@ message pays no PHP start, no MCP start and no new connection to the model.
 
 ## Reminders and routines
 
-Bia keeps them, not biabot: its `schedule` tool (in `bia --stdio`) plans a
-task for a time, once or again and again, in Bia's database, by workspace.
-`bia --stdio` runs each when it is due, as a turn of its own (`turn`, by
-`schedule`), and tells when the next is due (`schedule`, `next`). Biabot
-only keeps that time per chat and, when it comes, starts Bia if it let it
-go; Bia does the rest, and its reply goes out like any other. The time is
-kept in biabot's state, so a restart loses no alarm.
+Biabot keeps them: it is the process that is always up, and the one the
+owner manages them through. Bia stays the agent.
+
+- **Kept** in biabot's `state.sqlite`, by chat: the task, its time, how it
+  repeats, and whether it
+  is paused. A repeat is hourly, daily, weekdays, weekly or monthly at the
+  time of day, or an interval of its own, "every 15 minutes" (a minute at
+  least), hours, days or weeks.
+- **Made** by Bia's model, through a tool biabot gives it: `biabot mcp
+  --chat <id>`, a small MCP server with one tool, `reminders` (add, list,
+  cancel, pause, resume). Biabot starts each chat's Bia with
+  `--mcp-config`, so the tool is there for that run alone, not in Bia's
+  own config or in a terminal.
+- **Run** by biabot's scheduler, at the next one's time and every half
+  minute: when one is due and Bia is not busy in its chat, biabot writes it
+  to Bia as a message ("[Reminder #3 the user set: … They are not writing
+  now: what you reply is sent to them.]"), and Bia's reply goes out like
+  any other. A routine then moves to its next time, past any it missed.
+- **Managed** in the chat: in words, through the tool, or with
+  `/reminders`, the list with Pause, Resume and Cancel buttons.
 
 ## On disk
 
@@ -109,7 +125,8 @@ Everything lives in Bia's own folder, `~/.bia` (or `$BIA_HOME`):
   config.php       Bia's config, plus 'telegram' => ['token' => ...]
   bia.sqlite       Bia's sessions: Telegram chats among them
   telegram/
-    state.sqlite   owner, pairing code, update offset; by chat: session id, turn in progress, when to wake Bia
+    state.sqlite   owner, pairing code, update offset; by chat: session id, turn in progress; the reminders
+    mcp-<chat>.json  the reminders tool, for that chat's Bia (--mcp-config)
     workspace/     where Bia starts and keeps files
       AGENTS.md    Telegram style: short replies, plain words, narrow tables
 ```

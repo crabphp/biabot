@@ -23,11 +23,13 @@ final class Application
      */
     public static function run(array $arguments): int
     {
+        self::localTime();
         try {
             return match ($arguments[0] ?? '') {
                 '', 'run' => self::serve(),
                 'init' => self::init($arguments[1] ?? null),
                 'service' => self::service(),
+                'mcp' => self::mcp($arguments),
                 '--version', 'version' => self::print(self::VERSION),
                 '--help', '-h', 'help' => self::print(self::help()),
                 default => throw new \InvalidArgumentException("Unknown command {$arguments[0]}; biabot --help lists them."),
@@ -53,6 +55,36 @@ final class Application
             }
             return 0;
         });
+    }
+
+    /**
+     * `biabot mcp --chat <id>`: the reminders tool for the Bia biabot starts.
+     *
+     * @param list<string> $arguments
+     */
+    private static function mcp(array $arguments): int
+    {
+        $at = array_search('--chat', $arguments, true);
+        $chat = $at === false ? '' : (string) ($arguments[$at + 1] ?? '');
+        if (preg_match('/^-?\d+$/', $chat) !== 1) {
+            throw new \InvalidArgumentException('Usage: biabot mcp --chat <chat id>');
+        }
+        (new Mcp(new Reminders(Settings::statePath()), (int) $chat))->serve(STDIN, STDOUT);
+        return 0;
+    }
+
+    /**
+     * Times are the machine's: its zone, which PHP's own setting may not be.
+     */
+    private static function localTime(): void
+    {
+        $zone = ltrim((string) getenv('TZ'), ':');
+        if ($zone === '' && ($link = @readlink('/etc/localtime')) !== false && preg_match('#zoneinfo/(.+)$#', $link, $match) === 1) {
+            $zone = $match[1];
+        }
+        if ($zone !== '') {
+            @date_default_timezone_set($zone); // a zone PHP does not know leaves its own
+        }
     }
 
     private static function init(?string $token): int

@@ -70,10 +70,25 @@ final readonly class Settings
         );
     }
 
-    /** Where biabot keeps its own few rows: the owner, the update offset, each chat's session. */
+    /** Where biabot keeps its own few rows: the owner, the update offset, each chat's session, the reminders. */
     public function state(): string
     {
-        return $this->home . '/telegram/state.sqlite';
+        return self::statePath($this->home);
+    }
+
+    public static function statePath(?string $home = null): string
+    {
+        return ($home ?? self::home()) . '/telegram/state.sqlite';
+    }
+
+    /**
+     * The command that runs this biabot, as Bia starts its MCP server.
+     *
+     * @return list<string>
+     */
+    public static function self(): array
+    {
+        return [PHP_BINARY, (string) realpath(dirname(__DIR__) . '/bin/biabot')];
     }
 
     private static function expand(string $path): string

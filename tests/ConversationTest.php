@@ -117,23 +117,18 @@ final class ConversationTest extends TestCase
         self::assertSame(['Echo: again (resumed abc123)', $this->home . '/workspace'], $fake->said());
     }
 
-    public function testBiaIsWokenForWhatItPlannedAndItsReplyGoesOut(): void
+    public function testBiaGetsTheRemindersToolForItsChat(): void
     {
         $fake = new FakeTelegram();
-        $state = new State($this->home . '/state.sqlite');
-        $state->wake(42, time());
-        file_put_contents($this->home . '/workspace/due.txt', 'Time to call mom!');
-        Run::loop(function () use ($fake, $state): void {
-            $conversation = new Conversation(42, $fake->telegram(), $state, $this->settings());
-            $conversation->wakeAt($state->wakes()[42]);
+        Run::loop(function () use ($fake): void {
+            $conversation = new Conversation(42, $fake->telegram(), new State($this->home . '/state.sqlite'), $this->settings());
+            $conversation->say('args');
             Run::until(static fn (): bool => $fake->said() !== []);
-            Run::until(static fn (): bool => $state->wakes() === []);
             $conversation->close();
         });
 
-        self::assertSame(['Time to call mom!'], $fake->said(), 'Nobody wrote: Bia did, when its task was due.');
-        self::assertSame('typing', $fake->sent('sendChatAction')[0]['action'] ?? null);
-        self::assertSame([], $state->wakes(), 'Nothing else is planned: no alarm is kept.');
+        [, $biabot] = Settings::self();
+        self::assertSame(json_encode([$biabot, 'mcp', '--chat', '42']), $fake->said()[0]);
     }
 
     private function settings(): Settings

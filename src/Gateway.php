@@ -7,7 +7,9 @@ namespace Biabot;
 use Crab\Engine\Async\Async;
 use Crab\Engine\Async\Cancellation;
 use Crab\Engine\Async\CancelledException;
+use Crab\Engine\Async\Task;
 use Crab\Engine\EventLoop;
+use Crab\Engine\Process\Subprocess;
 
 /**
  * Reads the bot's updates by long polling, lets the owner alone through,
@@ -31,6 +33,14 @@ final class Gateway
     /** @var array<int, Conversation> By chat. */
     private array $conversations = [];
     private float $started;
+    private readonly Reminders $reminders;
+    /** @var (\Closure(mixed=): void)|null Wakes the scheduler to look again. */
+    private ?\Closure $nudge = null;
+    /** @var array{at: float, current: string, effort: string, models: list<string>, efforts: list<string>}|null Bia's models, as `bia models` listed them. */
+    private ?array $catalog = null;
+    /** @var array<int, array{provider: ?string, models: list<string>, page: int}> The model picker each chat was shown: its providers when models is empty. */
+    private array $pickers = [];
+    private const PAGE = 8;
     private string $username = '';
 
     /**
@@ -41,7 +51,9 @@ final class Gateway
         private readonly Telegram $telegram,
         private readonly State $state,
         private readonly \Closure $say,
-    ) {}
+    ) {
+        $this->reminders = new Reminders($settings->state());
+    }
 
     public function run(Cancellation $cancellation): void
     {
@@ -54,6 +66,8 @@ final class Gateway
                 ['command' => 'stop', 'description' => 'Stop what Bia is doing'],
                 ['command' => 'format', 'description' => 'Switch replies between classic and rich'],
                 ['command' => 'status', 'description' => 'Model, conversation and what Bia is doing'],
+                ['command' => 'reminders', 'description' => 'Your reminders: pause, resume or cancel them'],
+                ['command' => 'model', 'description' => 'Pick the model and how hard it thinks'],
             ]]);
         } catch (TelegramError) {
             // Only the command menu: chatting works without it.
@@ -68,13 +82,7 @@ final class Gateway
         foreach ($this->state->interrupted() as $chat) {
             $this->notify($chat, 'I was restarted in the middle of a reply. Send your message again if you still need it.');
         }
-        // What Bia planned is not lost with a restart: each chat's next task wakes it, as before.
-        $owner = $this->owner();
-        foreach ($this->state->wakes() as $chat => $at) {
-            if ($owner === null || $chat === $owner) {
-                $this->conversation($chat)->wakeAt($at);
-            }
-        }
+        $scheduler = Task::spawn(EventLoop::current(), fn () => $this->schedule($cancellation));
         $offset = (int) ($this->state->get('offset') ?? 0);
         try {
             while (true) {
@@ -104,8 +112,51 @@ final class Gateway
                 $this->handle($updates);
             }
         } finally {
+            $scheduler->cancel();
             $this->close();
         }
+    }
+
+    /**
+     * Hands each reminder to Bia when it is due, in its chat, once Bia is
+     * done with what it does there; then a routine waits for its next time.
+     * It looks again at the next one's time, when Bia may have changed
+     * them, and every half minute besides.
+     */
+    private function schedule(Cancellation $cancellation): void
+    {
+        $loop = EventLoop::current();
+        while (true) {
+            $owner = $this->owner();
+            foreach ($this->reminders->due() as $reminder) {
+                if ($owner === null || $reminder['chat'] !== $owner) {
+                    continue;
+                }
+                $conversation = $this->conversation($reminder['chat']);
+                if ($conversation->busy()) {
+                    continue; // after this turn: its end looks again
+                }
+                $this->reminders->ran($reminder['id']);
+                $conversation->say("[Reminder #{$reminder['id']} the user set: " . Reminders::describe($reminder)
+                    . ". They are not writing now: what you reply is sent to them.]\n\n" . $reminder['task']);
+            }
+            $next = $this->reminders->next();
+            $wait = min(30.0, max(0.2, $next === null ? 30.0 : $next - microtime(true) + 0.05));
+            Async::await($loop, function (\Closure $resume) use ($loop, $wait): \Closure {
+                $this->nudge = $resume;
+                $timer = $loop->delay($wait, static fn () => $resume());
+                return static fn () => $loop->cancel($timer);
+            }, $cancellation);
+            $this->nudge = null;
+        }
+    }
+
+    /** Bia changed a reminder, or a turn ended: the scheduler looks again. */
+    private function remindersChanged(): void
+    {
+        $nudge = $this->nudge;
+        $this->nudge = null;
+        $nudge?->__invoke();
     }
 
     /**
@@ -160,9 +211,9 @@ final class Gateway
                     continue;
                 }
                 $text = (string) ($message['text'] ?? $message['caption'] ?? '');
-                if (preg_match('/^\/(start|new|stop|format|status)(?:@\w+)?(?:\s|$)/i', $text, $command) === 1) {
+                if (preg_match('/^\/(start|new|stop|format|status|reminders|model)(?:@\w+)?(?:\s+(.*))?$/is', trim($text), $command) === 1) {
                     $flush();
-                    $this->command($chat, strtolower($command[1]));
+                    $this->command($chat, strtolower($command[1]), trim($command[2] ?? ''));
                     continue;
                 }
                 $read = $this->read($chat, $message);
@@ -257,10 +308,18 @@ final class Gateway
         return $path;
     }
 
-    private function command(int $chat, string $command): void
+    private function command(int $chat, string $command, string $argument = ''): void
     {
+        if ($command === 'model') {
+            $this->model($chat, $argument);
+            return;
+        }
+        if ($command === 'reminders') {
+            $this->showReminders($chat);
+            return;
+        }
         if ($command === 'status') {
-            $this->notify($chat, $this->status($this->conversation($chat)->status()));
+            $this->notify($chat, $this->status($this->conversation($chat)->status(), $this->reminders->list($chat)));
             return;
         }
         if ($command === 'format') {
@@ -290,15 +349,28 @@ final class Gateway
     {
         $owner = $this->owner();
         $chat = (int) ($query['message']['chat']['id'] ?? 0);
+        $data = (string) ($query['data'] ?? '');
         $answer = null;
-        if ($owner !== null && (int) ($query['from']['id'] ?? 0) === $owner
-            && preg_match('/^q:(\d+):(\d+)$/', (string) ($query['data'] ?? ''), $match) === 1) {
+        if ($owner === null || (int) ($query['from']['id'] ?? 0) !== $owner) {
+            $answer = null;
+        } elseif (preg_match('/^m([vbpse]):(.+)$/', $data, $match) === 1) {
+            $answer = $this->picked($chat, $match[1], $match[2], (int) ($query['message']['message_id'] ?? 0));
+        } elseif (preg_match('/^r:([prc]):(\d+)$/', $data, $match) === 1) {
+            $answer = $this->changeReminder($chat, $match[1], (int) $match[2], (int) ($query['message']['message_id'] ?? 0));
+        } elseif (preg_match('/^q:(\d+):(\d+)$/', $data, $match) === 1) {
             $answer = ($this->conversations[$chat] ?? null)?->choose((int) $match[1], (int) $match[2]);
         }
         try {
             $this->telegram->call('answerCallbackQuery', array_filter([
                 'callback_query_id' => (string) ($query['id'] ?? ''),
-                'text' => $answer === null ? 'That question is no longer waiting.' : null,
+                'text' => match (true) {
+                    $answer === null && str_starts_with($data, 'r:') => 'That reminder is no longer there.',
+                    $answer === null && str_starts_with($data, 'm') => 'That list is old: send /model again.',
+                    str_starts_with($data, 'm') => $answer,
+                    $answer === null => 'That question is no longer waiting.',
+                    str_starts_with($data, 'r:') => $answer,
+                    default => null,
+                },
             ]));
         } catch (TelegramError) {
             // The button's spinner stops by itself.
@@ -323,8 +395,9 @@ final class Gateway
      * Where the chat stands, for the owner and for whoever debugs it.
      *
      * @param array{working: bool, pid: ?int, session: ?string, model: ?string, effort: ?string, version: ?string, tokens: ?int, rich: bool, failure: ?string, failedAt: ?float} $status
+     * @param list<array{id: int, chat: int, task: string, at: int, repeat: string, paused: bool}> $reminders
      */
-    private function status(array $status): string
+    private function status(array $status, array $reminders = []): string
     {
         $model = $status['model'] ?? $this->settings->model ?? "Bia's own (not started yet)";
         $effort = $status['effort'] ?? $this->settings->effort;
@@ -341,6 +414,9 @@ final class Gateway
                 : "Session: {$status['session']}" . ($status['tokens'] !== null ? ' · ' . self::thousands($status['tokens']) . ' tokens' : ''),
             'Workspace: ' . self::home($this->settings->workspace),
             'Replies: ' . ($status['rich'] ? 'rich' : 'classic') . ' (/format)',
+            'Reminders: ' . (($running = array_values(array_filter($reminders, static fn (array $reminder): bool => !$reminder['paused']))) === []
+                ? count($reminders) . (count($reminders) > 0 ? ' paused' : '')
+                : count($reminders) . ' · next ' . date('D j M H:i', $running[0]['at'])) . ' (/reminders)',
             'Biabot: v' . Application::VERSION . ' · up ' . self::duration(microtime(true) - $this->started) . ' · runs ' . implode(' ', array_map(self::home(...), $this->settings->bia)),
         ];
         if ($status['failure'] !== null) {
@@ -383,7 +459,248 @@ final class Gateway
 
     private function conversation(int $chat): Conversation
     {
-        return $this->conversations[$chat] ??= new Conversation($chat, $this->telegram, $this->state, $this->settings);
+        return $this->conversations[$chat] ??= new Conversation($chat, $this->telegram, $this->state, $this->settings, $this->remindersChanged(...));
+    }
+
+    /**
+     * /model: the chat's model and effort, with its providers to open and
+     * the efforts to pick from. With words: the model of that name, or the
+     * models whose names hold them.
+     */
+    private function model(int $chat, string $argument): void
+    {
+        $catalog = $this->catalog();
+        if ($catalog === null) {
+            $this->notify($chat, 'Could not list the models: `bia models` failed. /status may say why.');
+            return;
+        }
+        $models = $catalog['models'];
+        if ($argument !== '') {
+            if (in_array($argument, $models, true) || (str_contains($argument, '/') && !str_contains($argument, ' '))) {
+                $this->state->set("model:{$chat}", $argument);
+                $this->conversation($chat)->reconfigure();
+                $this->notify($chat, "Model: {$argument}. From your next message on.");
+                return;
+            }
+            $models = array_values(array_filter($models, static fn (string $model): bool => stripos($model, $argument) !== false));
+            if ($models === []) {
+                $this->notify($chat, "No model's name holds \"{$argument}\". /model lists them all.");
+                return;
+            }
+            $this->pickers[$chat] = ['provider' => null, 'models' => $models, 'page' => 0];
+        } else {
+            $this->pickers[$chat] = ['provider' => null, 'models' => [], 'page' => 0];
+        }
+        $this->showPicker($chat);
+    }
+
+    /**
+     * The providers, each opened to its models; or a page of models, one a
+     * row so its whole name shows, a provider's without its prefix.
+     */
+    private function showPicker(int $chat, int $message = 0): void
+    {
+        $picker = $this->pickers[$chat] ?? null;
+        $catalog = $this->catalog;
+        if ($picker === null || $catalog === null) {
+            return;
+        }
+        $current = $this->state->get("model:{$chat}") ?? $this->settings->model ?? $catalog['current'];
+        $chosen = $this->state->get("effort:{$chat}");
+        $default = $this->settings->effort ?? $catalog['effort'];
+        $keyboard = [];
+        if ($picker['models'] === []) {
+            foreach (self::providers($catalog['models']) as $index => [$provider, $count]) {
+                $mark = str_starts_with($current, $provider . '/') ? '✓ ' : '';
+                $keyboard[] = [['text' => "{$mark}{$provider} · {$count} " . ($count === 1 ? 'model' : 'models'), 'callback_data' => "mv:{$index}"]];
+            }
+        } else {
+            $pages = max(1, (int) ceil(count($picker['models']) / self::PAGE));
+            $page = min($picker['page'], $pages - 1);
+            foreach (array_slice($picker['models'], $page * self::PAGE, self::PAGE, true) as $index => $model) {
+                [$provider, $name] = str_contains($model, '/') ? explode('/', $model, 2) : ['', $model];
+                $label = $picker['provider'] !== null ? $name : $name . ($provider !== '' ? " · {$provider}" : '');
+                $keyboard[] = [['text' => ($model === $current ? '✓ ' : '') . $label, 'callback_data' => "ms:{$index}"]];
+            }
+            $navigation = [['text' => '⬅ Providers', 'callback_data' => 'mb:0']];
+            if ($pages > 1) {
+                $navigation[] = ['text' => '◀', 'callback_data' => 'mp:' . max(0, $page - 1)];
+                $navigation[] = ['text' => ($page + 1) . " / {$pages}", 'callback_data' => "mp:{$page}"];
+                $navigation[] = ['text' => '▶', 'callback_data' => 'mp:' . min($pages - 1, $page + 1)];
+            }
+            $keyboard[] = $navigation;
+        }
+        $efforts = [];
+        foreach (['default', ...array_values(array_diff($catalog['efforts'], ['default']))] as $effort) {
+            $on = $effort === 'default' ? $chosen === null : $chosen === $effort;
+            $efforts[] = ['text' => ($on ? '✓ ' : '') . ($effort === 'default' ? "Default ({$default})" : $effort), 'callback_data' => "me:{$effort}"];
+        }
+        array_push($keyboard, ...array_chunk($efforts, 4));
+        $text = "Model: {$current}\nThinking: " . ($chosen ?? "default ({$default})") . "\n\n"
+            . ($picker['models'] === []
+                ? 'Open a provider to pick one of its models, or send /model and part of a name.'
+                : ($picker['provider'] !== null ? "{$picker['provider']}'s models:" : 'Models found:'));
+        $parameters = ['chat_id' => $chat, 'text' => $text, 'reply_markup' => ['inline_keyboard' => $keyboard]];
+        try {
+            $message === 0
+                ? $this->telegram->deliver('sendMessage', $parameters)
+                : $this->telegram->call('editMessageText', ['message_id' => $message, ...$parameters]);
+        } catch (TelegramError $error) {
+            if (!str_contains($error->getMessage(), 'not modified')) {
+                ($this->say)("Telegram: {$error->getMessage()}");
+            }
+        }
+    }
+
+    /**
+     * The providers of a list of models, in its order, with how many each has.
+     *
+     * @param list<string> $models
+     * @return list<array{string, int}>
+     */
+    private static function providers(array $models): array
+    {
+        $counts = [];
+        foreach ($models as $model) {
+            $provider = str_contains($model, '/') ? explode('/', $model, 2)[0] : '';
+            $counts[$provider] = ($counts[$provider] ?? 0) + 1;
+        }
+        $providers = [];
+        foreach ($counts as $provider => $count) {
+            $providers[] = [(string) $provider, $count];
+        }
+        return $providers;
+    }
+
+    /**
+     * A model picker's button: a provider opened, back to the providers, a
+     * page, a model, or an effort.
+     *
+     * @return string|null What was done, or null when the picker is no longer known.
+     */
+    private function picked(int $chat, string $kind, string $value, int $message): ?string
+    {
+        $picker = $this->pickers[$chat] ?? null;
+        $catalog = $this->catalog;
+        if ($picker === null || $catalog === null) {
+            return null;
+        }
+        $done = null;
+        if ($kind === 'v') {
+            [$provider] = self::providers($catalog['models'])[(int) $value] ?? [null];
+            if ($provider === null) {
+                return null;
+            }
+            $models = array_values(array_filter($catalog['models'], static fn (string $model): bool => str_starts_with($model, $provider . '/') || ($provider === '' && !str_contains($model, '/'))));
+            $this->pickers[$chat] = ['provider' => $provider, 'models' => $models, 'page' => 0];
+            $done = $provider;
+        } elseif ($kind === 'b') {
+            $this->pickers[$chat] = ['provider' => null, 'models' => [], 'page' => 0];
+            $done = 'Providers';
+        } elseif ($kind === 'p') {
+            $this->pickers[$chat]['page'] = max(0, (int) $value);
+            $done = 'Page ' . ((int) $value + 1);
+        } elseif ($kind === 's') {
+            $model = $picker['models'][(int) $value] ?? null;
+            if ($model === null) {
+                return null;
+            }
+            $this->state->set("model:{$chat}", $model);
+            $this->conversation($chat)->reconfigure();
+            $done = "Model: {$model}";
+        } elseif (in_array($value, $catalog['efforts'], true)) {
+            $this->state->set("effort:{$chat}", $value === 'default' ? null : $value);
+            $this->conversation($chat)->reconfigure();
+            $done = 'Thinking: ' . $value;
+        }
+        $this->showPicker($chat, $message);
+        return $done;
+    }
+
+    /**
+     * Bia's models, from `bia models --json`, kept ten minutes.
+     *
+     * @return array{at: float, current: string, effort: string, models: list<string>, efforts: list<string>}|null
+     */
+    private function catalog(): ?array
+    {
+        if ($this->catalog !== null && microtime(true) - $this->catalog['at'] < 600) {
+            return $this->catalog;
+        }
+        try {
+            $result = Subprocess::run([...$this->settings->bia, 'models', '--json'], $this->settings->workspace, timeout: 30.0);
+            $found = json_decode($result->stdout, true);
+        } catch (\Throwable) {
+            $found = null;
+        }
+        if (!is_array($found) || !is_array($found['models'] ?? null)) {
+            return $this->catalog; // the last list, if any
+        }
+        return $this->catalog = [
+            'at' => microtime(true),
+            'current' => (string) ($found['current'] ?? ''),
+            'effort' => (string) ($found['effort'] ?? 'default'),
+            'models' => array_values(array_map(strval(...), $found['models'])),
+            'efforts' => array_values(array_map(strval(...), $found['efforts'] ?? ['default', 'low', 'medium', 'high', 'xhigh'])),
+        ];
+    }
+
+    /**
+     * /reminders: each with its buttons, to pause, resume or cancel it.
+     */
+    private function showReminders(int $chat, int $message = 0): void
+    {
+        [$text, $keyboard] = $this->remindersMessage($chat);
+        $parameters = ['chat_id' => $chat, 'text' => $text, 'reply_markup' => ['inline_keyboard' => $keyboard]];
+        try {
+            $message === 0
+                ? $this->telegram->deliver('sendMessage', $parameters)
+                : $this->telegram->call('editMessageText', ['message_id' => $message, ...$parameters]);
+        } catch (TelegramError $error) {
+            if (!str_contains($error->getMessage(), 'not modified')) {
+                ($this->say)("Telegram: {$error->getMessage()}");
+            }
+        }
+    }
+
+    /**
+     * @return array{string, list<list<array{text: string, callback_data: string}>>}
+     */
+    private function remindersMessage(int $chat): array
+    {
+        $reminders = $this->reminders->list($chat);
+        if ($reminders === []) {
+            return ['No reminders. Ask me for one, like: remind me at 5 to call mom, or every morning at 7, tell me the weather.', []];
+        }
+        $lines = ['Your reminders:', ''];
+        $keyboard = [];
+        foreach ($reminders as $reminder) {
+            $lines[] = ($reminder['paused'] ? '⏸ ' : '⏰ ') . "#{$reminder['id']} " . Reminders::describe($reminder);
+            $keyboard[] = [
+                $reminder['paused']
+                    ? ['text' => "Resume #{$reminder['id']}", 'callback_data' => "r:r:{$reminder['id']}"]
+                    : ['text' => "Pause #{$reminder['id']}", 'callback_data' => "r:p:{$reminder['id']}"],
+                ['text' => "Cancel #{$reminder['id']}", 'callback_data' => "r:c:{$reminder['id']}"],
+            ];
+        }
+        return [implode("\n", $lines), $keyboard];
+    }
+
+    /**
+     * A /reminders button pressed: the reminder changed, and the list shown again.
+     *
+     * @return string|null What was done, or null when that reminder is no longer there.
+     */
+    private function changeReminder(int $chat, string $action, int $id, int $message): ?string
+    {
+        $done = match ($action) {
+            'p' => $this->reminders->pause($chat, $id) ? "Paused #{$id}" : null,
+            'r' => $this->reminders->resume($chat, $id) ? "Resumed #{$id}" : null,
+            default => $this->reminders->cancel($chat, $id) ? "Cancelled #{$id}" : null,
+        };
+        $this->remindersChanged();
+        $this->showReminders($chat, $message);
+        return $done;
     }
 
     private function notify(int $chat, string $text): void

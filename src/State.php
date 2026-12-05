@@ -28,28 +28,6 @@ final class State
         $this->pdo->exec('PRAGMA busy_timeout = 2500');
         $this->pdo->exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
         $this->pdo->exec('CREATE TABLE IF NOT EXISTS chats (chat INTEGER PRIMARY KEY, session TEXT, working INTEGER NOT NULL DEFAULT 0)');
-        $columns = array_column($this->pdo->query('PRAGMA table_info(chats)')->fetchAll(), 'name');
-        if (!in_array('wake', $columns, true)) {
-            $this->pdo->exec('ALTER TABLE chats ADD COLUMN wake INTEGER');
-        }
-    }
-
-    /** When Bia asked to be woken for the chat's next planned task, or null for never. */
-    public function wake(int $chat, ?int $at): void
-    {
-        $this->pdo->prepare('INSERT INTO chats (chat, wake) VALUES (?, ?) ON CONFLICT(chat) DO UPDATE SET wake = excluded.wake')->execute([$chat, $at]);
-    }
-
-    /**
-     * @return array<int, int> When to wake Bia, by chat.
-     */
-    public function wakes(): array
-    {
-        $wakes = [];
-        foreach ($this->pdo->query('SELECT chat, wake FROM chats WHERE wake IS NOT NULL')->fetchAll() as $row) {
-            $wakes[(int) $row['chat']] = (int) $row['wake'];
-        }
-        return $wakes;
     }
 
     public function get(string $key): ?string
