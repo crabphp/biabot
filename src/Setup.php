@@ -89,7 +89,7 @@ final class Setup
         $this->say('In Telegram, open @BotFather, send /newbot, pick a name and a username,');
         $this->say('and copy the token it gives you, like 123456789:AAH…');
         while (true) {
-            $token = $this->ask('Paste the token: ');
+            $token = $this->secret('Paste the token (it is not shown): ');
             if ($token === null) {
                 return null;
             }
@@ -250,6 +250,24 @@ final class Setup
         fwrite($this->out, $label);
         $line = fgets($this->in);
         return $line === false ? null : trim($line);
+    }
+
+    /** A line typed without being shown, as a token: whoever has it reads the bot's messages. */
+    private function secret(string $label): ?string
+    {
+        $tty = function_exists('stream_isatty') && @stream_isatty($this->in);
+        $saved = $tty ? trim((string) shell_exec('stty -g < /dev/tty 2>/dev/null')) : '';
+        if ($saved !== '') {
+            shell_exec('stty -echo < /dev/tty 2>/dev/null');
+        }
+        try {
+            return $this->ask($label);
+        } finally {
+            if ($saved !== '') {
+                shell_exec('stty ' . escapeshellarg($saved) . ' < /dev/tty 2>/dev/null');
+                fwrite($this->out, PHP_EOL);
+            }
+        }
     }
 
     private function yes(string $question, bool $default): bool

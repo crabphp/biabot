@@ -21,8 +21,7 @@ It installs biabot, and Bia with it, each one file with PHP inside, in
    owner; nobody else gets through.
 4. **Always on**: a systemd user service on Linux (with
    `loginctl enable-linger`, also while you are logged out), a launchd agent
-   on macOS. Its log: `journalctl --user -u biabot -f`, or
-   `~/.bia/telegram/biabot.log`.
+   on macOS. Its log: `~/.bia/telegram/biabot.log`.
 
 Run `biabot setup` again any time: each step already done is kept unless
 you ask otherwise.

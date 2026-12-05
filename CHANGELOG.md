@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 (2026-12-05)
+
+- The service writes its log to `~/.bia/telegram/biabot.log` on Linux
+  too, as on macOS: Ubuntu keeps no journal of a user's own services.
+- Setup does not show the bot's token as it is pasted.
+- `install.sh` with no terminal to ask on (a script, ssh without -t) ends
+  saying to run `biabot setup`, rather than failing.
+
 ## 0.1.1 (2026-12-05)
 
 - The binary finds itself: its service and the reminders tool Bia starts

@@ -43,6 +43,9 @@ final class Service
                 "WorkingDirectory={$home}",
                 "Environment=PATH={$path}",
                 ...(($bia = getenv('BIA_HOME')) !== false && $bia !== '' ? ["Environment=BIA_HOME={$bia}"] : []),
+                // A file, as on macOS: a user's own journal is not kept everywhere (Ubuntu keeps none).
+                'StandardOutput=append:' . self::log(),
+                'StandardError=append:' . self::log(),
                 'Restart=always',
                 'RestartSec=5',
                 // Each Bia is told to stop, and given a moment.
@@ -55,10 +58,10 @@ final class Service
             self::run(['systemctl', '--user', 'daemon-reload']);
             self::run(['systemctl', '--user', 'enable', 'biabot.service']);
             self::run(['systemctl', '--user', 'restart', 'biabot.service']);
-            return 'journalctl --user -u biabot -f';
+            return 'tail -f ' . self::log();
         }
         if (PHP_OS_FAMILY === 'Darwin') {
-            $log = Settings::home() . '/telegram/biabot.log';
+            $log = self::log();
             $plist = $home . '/Library/LaunchAgents/' . self::LABEL . '.plist';
             $environment = ['PATH' => $path];
             if (($bia = getenv('BIA_HOME')) !== false && $bia !== '') {
@@ -111,6 +114,16 @@ final class Service
             return self::run(['launchctl', 'bootout', 'gui/' . posix_getuid() . '/' . self::LABEL], quiet: true);
         }
         return null;
+    }
+
+    /** Where the service writes what it says: one file, on Linux and macOS. */
+    public static function log(): string
+    {
+        $directory = Settings::home() . '/telegram';
+        if (!is_dir($directory)) {
+            @mkdir($directory, 0700, true);
+        }
+        return $directory . '/biabot.log';
     }
 
     private static function systemd(): bool

@@ -47,8 +47,9 @@ main() {
             ;;
     esac
     echo
-    # Its questions are answered here, even with this script piped into sh.
-    if [ -r /dev/tty ]; then
+    # Its questions are answered here, even with this script piped into sh;
+    # with no terminal to ask on (a script, ssh without -t), they wait.
+    if (exec < /dev/tty) 2> /dev/null; then
         "$dir/biabot" setup < /dev/tty
     else
         echo "Next: biabot setup"
