@@ -32,7 +32,7 @@ Write to the bot. The reply streams in; while Bia works you can write more,
 and it takes it in. Send a photo (a screenshot, a page) and Bia sees it; send
 a file and it is saved in the workspace's `inbox`, for Bia to read. Reply to
 a message, and Bia is told which one. Bia searches the web when your
-model's provider can (`web_search` in `~/.bia/biabot.php`). Ask it to remind you
+model's provider can (`web_search` in Bia's config). Ask it to remind you
 of something, or to do something at a time, once or every day: biabot keeps
 the reminder, and hands it to Bia then, whose answer comes to you by itself.
 `/reminders` lists them, with buttons to pause, resume or cancel each. When Bia asks a question, the choices are buttons.
@@ -48,13 +48,12 @@ session, so close one before continuing it in the other.
 
 ## Settings
 
-biabot keeps its own settings in `~/.bia/biabot.php` (or
-`$BIA_HOME/biabot.php`), beside Bia's `config.php`, which keeps the model
-and its keys. `biabot setup` makes it from a template that shows each
-setting:
+biabot's settings are the `biabot` part of Bia's config, `~/.bia/config.php`
+(or `$BIA_HOME/config.php`), beside Bia's own: the model and its keys.
+`biabot setup` writes it the first time with each setting shown:
 
 ```php
-return [
+'biabot' => [
     'telegram' => [
         'token' => '123456:ABC…',     // the bot, from @BotFather
         'owner' => 123456789,         // your Telegram user id; pairing sets it
@@ -65,7 +64,7 @@ return [
     // 'effort' => 'high',
     'idle' => 600,                    // seconds a quiet chat keeps its Bia
     'bia' => 'bia',                   // the command that runs Bia
-];
+],
 ```
 
 The workspace is a folder of yours, `~/biabot`: Bia works there for the

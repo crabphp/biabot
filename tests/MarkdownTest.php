@@ -33,25 +33,29 @@ final class MarkdownTest extends TestCase
         self::assertCount(3, Markdown::split(str_repeat('c', 250), 100));
     }
 
-    public function testBiabotKeepsItsOwnFileMadeFromATemplate(): void
+    public function testBiabotsSettingsAreItsPartOfBiasConfig(): void
     {
         $home = sys_get_temp_dir() . '/biabot-config-' . bin2hex(random_bytes(4));
         mkdir($home);
         $file = Settings::file($home);
-        self::assertSame($home . '/biabot.php', $file);
+        file_put_contents($file, "<?php\n\n// mine\nreturn [\n    'model' => ['name' => 'x'],\n];\n");
         ConfigFile::keepToken($file, '111:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
         ConfigFile::keepToken($file, '222:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
         $code = (string) file_get_contents($file);
+        self::assertStringContainsString('// mine', $code, "Bia's own, as written.");
         self::assertStringContainsString("'workspace' => '~/biabot'", $code, 'Each default written out, to see and change.');
         self::assertStringNotContainsString('111:', $code);
         self::assertSame(0600, fileperms($file) & 0777);
+        $config = require $file;
+        self::assertSame(['name' => 'x'], $config['model']);
+        self::assertSame('222:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', $config['biabot']['telegram']['token']);
         $settings = Settings::load($home);
         self::assertSame('222:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', $settings->token);
         self::assertSame(getenv('HOME') . '/biabot', $settings->workspace, 'A folder of its own, not inside .bia.');
         self::assertFalse($settings->rich);
     }
 
-    public function testWhatBiasConfigKeptForItIsReadThenMoved(): void
+    public function testWhat01KeptUnderTelegramIsReadThenMoved(): void
     {
         $home = sys_get_temp_dir() . '/biabot-config-' . bin2hex(random_bytes(4));
         mkdir($home);
@@ -63,10 +67,8 @@ final class MarkdownTest extends TestCase
         self::assertSame(getenv('HOME') . '/old', $settings->workspace);
 
         Settings::migrate($home);
-        $own = require Settings::file($home);
-        self::assertSame(['token' => '333:ccccccccccccccccccccccccccccccccccc', 'owner' => 5, 'format' => 'classic'], [
-            'token' => $own['telegram']['token'], 'owner' => $own['telegram']['owner'], 'format' => $own['telegram']['format'],
-        ]);
-        self::assertSame(['p/m', '~/old'], [$own['model'], $own['workspace']], 'Moved into its own file, which is read from then on.');
+        $biabot = (require $home . '/config.php')['biabot'];
+        self::assertSame(['333:ccccccccccccccccccccccccccccccccccc', 5, 'classic'], [$biabot['telegram']['token'], $biabot['telegram']['owner'], $biabot['telegram']['format']]);
+        self::assertSame(['p/m', '~/old'], [$biabot['model'], $biabot['workspace']], 'Moved under biabot, which is read from then on.');
     }
 }

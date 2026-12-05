@@ -2,10 +2,10 @@
 
 ## 0.2.0 (2026-12-05)
 
-- biabot's settings are a file of its own, `~/.bia/biabot.php`, made by
-  setup from a template that shows each one, the Telegram ones under
-  `telegram`; Bia's config keeps the model and its keys. What 0.1 kept in
-  Bia's config is read, and moved by the next `biabot setup`.
+- biabot's settings are the `biabot` part of Bia's config, the Telegram
+  ones under `biabot.telegram`, written the first time with each setting
+  shown. What 0.1 kept under `telegram` is read, and moved by the next
+  `biabot setup`.
 - The bot works in `~/biabot`, a folder of yours, not inside `~/.bia`:
   what you send it lands in its `inbox`.
 - The service writes its log to `~/.bia/telegram/biabot.log` on Linux

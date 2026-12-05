@@ -120,9 +120,9 @@ owner manages them through. Bia stays the agent.
 
 ```
 ~/.bia/                Bia's folder: settings and state, never worked in
-  config.php           Bia's settings: the model, its providers and keys
-  biabot.php           biabot's settings: telegram (token, owner, format),
-                       workspace, model, effort, idle, bia
+  config.php           Bia's settings, the model, its providers and keys;
+                       and under biabot, biabot's: telegram (token, owner,
+                       format), workspace, model, effort, idle, bia
   bia.sqlite           Bia's sessions: Telegram chats among them
   telegram/
     state.sqlite       owner, pairing code, update offset; by chat: session,
@@ -135,19 +135,20 @@ owner manages them through. Bia stays the agent.
 ```
 
 One memory, one session list with the terminal. A Telegram chat continues
-at the desk with `bia resume <id>`. biabot's own file keeps biabot apart
-from Bia's settings: Bia knows nothing of it.
+at the desk with `bia resume <id>`. Bia reads nothing of the `biabot`
+part: biabot's settings sit in Bia's file, and nothing more.
 
 ## Setup and running
 
-`~/.bia/biabot.php` takes `telegram.token`, and optionally
+The `biabot` part of `~/.bia/config.php` takes `telegram.token`, and optionally
 `telegram.owner`, `telegram.format`, `workspace` (`~/biabot`), `model`,
 `effort`, `bia`, the command that runs Bia (`bia`), and `idle`, the seconds
 a quiet chat keeps its Bia (600).
 
 - Bia is set up first (`bia doctor` passes); biabot has no model settings.
-- `biabot setup` (or `biabot init <token>`) keeps the bot token in
-  `~/.bia/biabot.php`, made from a template that shows each setting.
+- `biabot setup` (or `biabot init <token>`) keeps the bot token in the
+  `biabot` part of `~/.bia/config.php`, written the first time with each
+  setting shown.
 - `biabot` runs in the foreground. `biabot service` writes and starts a
   systemd user unit that keeps it running on Linux (with
   `loginctl enable-linger`, so it runs logged out); a launchd agent on macOS.

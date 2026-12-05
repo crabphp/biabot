@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Biabot;
 
 /**
- * What biabot is set up with: its own file, `~/.bia/biabot.php` (or
- * `$BIA_HOME/biabot.php`), beside Bia's config, which keeps the model and
- * its keys. `biabot setup` writes it from a template that shows each
- * setting; the `telegram` part of Bia's config.php, where 0.1 kept them,
- * is still read until setup moves it.
+ * What biabot is set up with: the `biabot` part of Bia's config,
+ * `~/.bia/config.php` (or `$BIA_HOME/config.php`), the Telegram settings
+ * under `telegram`. Bia keeps its own beside it, and reads nothing of
+ * biabot's. The `telegram` part 0.1 kept at the top is still read, until
+ * setup moves it.
  */
 final readonly class Settings
 {
@@ -36,7 +36,7 @@ final readonly class Settings
 
     public static function file(?string $home = null): string
     {
-        return ($home ?? self::home()) . '/biabot.php';
+        return ($home ?? self::home()) . '/config.php';
     }
 
     public static function load(?string $home = null): self
@@ -63,17 +63,16 @@ final readonly class Settings
     }
 
     /**
-     * The settings as written: biabot's own file over the `telegram` part of
-     * Bia's config.php, where 0.1 kept them, all in it then.
+     * The settings as written: the `biabot` part, over the `telegram` part
+     * 0.1 kept at the top of the config, all in it then.
      *
      * @return array{telegram: array<string, mixed>}&array<string, mixed>
      */
     public static function values(?string $home = null): array
     {
-        $home ??= self::home();
-        $own = self::read(self::file($home));
-        $legacy = self::read($home . '/config.php')['telegram'] ?? [];
-        $legacy = is_array($legacy) ? $legacy : [];
+        $config = self::read(self::file($home ?? self::home()));
+        $own = is_array($config['biabot'] ?? null) ? $config['biabot'] : [];
+        $legacy = is_array($config['telegram'] ?? null) ? $config['telegram'] : [];
         $telegram = is_array($own['telegram'] ?? null) ? $own['telegram'] : [];
         foreach (['token', 'owner', 'format'] as $key) {
             if (!array_key_exists($key, $telegram) && array_key_exists($key, $legacy)) {
@@ -89,20 +88,21 @@ final readonly class Settings
     }
 
     /**
-     * Writes biabot's own file when there is none, with what Bia's config
-     * kept for it before: from then on, that file is the one read.
+     * Writes the `biabot` part when there is none, with what 0.1 kept at the
+     * top of the config: from then on, that part is the one read.
      */
     public static function migrate(?string $home = null): void
     {
         $home ??= self::home();
         $file = self::file($home);
-        if (is_file($file)) {
+        $config = self::read($file);
+        if (is_array($config['biabot'] ?? null)) {
             return;
         }
         $values = self::values($home);
         ConfigFile::ensure($file);
         foreach ($values['telegram'] as $key => $value) {
-            if (is_scalar($value)) {
+            if (is_scalar($value) && $value !== '') {
                 ConfigFile::set($file, ['telegram', (string) $key], $value);
             }
         }

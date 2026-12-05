@@ -5,80 +5,105 @@ declare(strict_types=1);
 namespace Biabot;
 
 /**
- * biabot's own settings file, `~/.bia/biabot.php` (or `$BIA_HOME/biabot.php`):
- * made from a template that shows every setting at its default, and changed
+ * biabot's part of Bia's config, `~/.bia/config.php`: its `biabot` key,
+ * written the first time with each setting at its default, then changed
  * one setting at a time, the rest of the file left as the user wrote it.
- * Bia's own settings, the model and its keys, stay in Bia's config.php.
  *
  * The writing is Bia's ConfigFile's, kept here so biabot needs nothing of Bia.
  */
 final class ConfigFile
 {
-    public const TEMPLATE = <<<'PHP'
-        <?php
+    /** biabot's section, as it is first written: every setting shown. */
+    public const SECTION = <<<'PHP'
 
-        /*
-        | biabot: Bia on Telegram. `biabot setup` writes this file; change any of
-        | it by hand. Bia's own settings, the model and its keys, are in
-        | config.php beside it.
-        */
-
-        return [
-            'telegram' => [
-                // The bot, from @BotFather.
-                'token' => '',
-                // Your Telegram user id: the bot answers you alone. Pairing sets it.
-                // 'owner' => 123456789,
-                // Replies as classic messages, or 'rich': Telegram's newest, with headings and tables.
-                'format' => 'classic',
+            /*
+            | biabot: Bia on Telegram. `biabot setup` writes this part; change any
+            | of it by hand.
+            */
+            'biabot' => [
+                'telegram' => [
+                    // The bot, from @BotFather.
+                    'token' => '',
+                    // Your Telegram user id: the bot answers you alone. Pairing sets it.
+                    // 'owner' => 123456789,
+                    // Replies as classic messages, or 'rich': Telegram's newest, with headings and tables.
+                    'format' => 'classic',
+                ],
+                // Where Bia works for the bot: its files, and what you send it.
+                'workspace' => '~/biabot',
+                // The bot's own model and how hard it thinks; Bia's own when left out.
+                // 'model' => 'openai/gpt-5',
+                // 'effort' => 'high',
+                // Seconds a quiet chat keeps its Bia running.
+                'idle' => 600,
+                // The command that runs Bia.
+                'bia' => 'bia',
             ],
-
-            // Where Bia works for the bot: its files, and what you send it.
-            'workspace' => '~/biabot',
-
-            // The bot's own model and how hard it thinks; Bia's own when left out.
-            // 'model' => 'openai/gpt-5',
-            // 'effort' => 'high',
-
-            // Seconds a quiet chat keeps its Bia running.
-            'idle' => 600,
-
-            // The command that runs Bia.
-            'bia' => 'bia',
-        ];
-
         PHP;
 
     /**
-     * Sets one setting, by its path, as `['telegram', 'token']`; the file is
-     * made from the template first when there is none.
+     * Sets one of biabot's settings, by its path under `biabot`, as
+     * `['telegram', 'token']`; the section is written first when there is none.
      *
      * @param list<string> $keys
      */
     public static function set(string $file, array $keys, string|int|float|bool $value): void
     {
-        $code = is_file($file) && trim((string) file_get_contents($file)) !== '' ? (string) file_get_contents($file) : self::TEMPLATE;
-        $changed = self::with($code, $keys, var_export($value, true));
-        try {
-            token_get_all($changed, TOKEN_PARSE);
-        } catch (\ParseError) {
-            throw new \RuntimeException("Could not keep the setting: {$file} would not parse after it.");
-        }
-        self::write($file, $changed);
+        self::ensure($file);
+        $code = (string) file_get_contents($file);
+        self::write($file, self::checked($file, self::with($code, ['biabot', ...$keys], var_export($value, true))));
     }
 
-    /** Makes the file from the template, when there is none yet. */
+    /** Writes biabot's section, at its defaults, when the config has none. */
     public static function ensure(string $file): void
     {
-        if (!is_file($file) || trim((string) file_get_contents($file)) === '') {
-            self::write($file, self::TEMPLATE);
+        $code = is_file($file) && trim((string) file_get_contents($file)) !== '' ? (string) file_get_contents($file) : "<?php\n\nreturn [\n];\n";
+        if (self::has($code, 'biabot')) {
+            return;
         }
+        $tokens = token_get_all($code);
+        $at = 0;
+        $return = false;
+        foreach ($tokens as $token) {
+            $text = is_array($token) ? $token[1] : $token;
+            $at += strlen($text);
+            if (is_array($token) && $token[0] === T_RETURN) {
+                $return = true;
+            } elseif ($return && $text === '[') {
+                self::write($file, self::checked($file, substr($code, 0, $at) . "\n" . self::SECTION . "\n" . substr($code, $at)));
+                return;
+            }
+        }
+        throw new \RuntimeException("{$file} does not return an array: add biabot's part to it by hand.");
     }
 
     /** Kept for `biabot init`: the bot's token. */
     public static function keepToken(string $file, string $token): void
     {
         self::set($file, ['telegram', 'token'], $token);
+    }
+
+    /** Whether the array the file returns has a key of its own. */
+    private static function has(string $code, string $key): bool
+    {
+        $tokens = token_get_all($code);
+        foreach ($tokens as $index => $token) {
+            if (is_array($token) && $token[0] === T_RETURN) {
+                $open = self::next($tokens, $index, '[');
+                return $open !== null && self::find($tokens, $open, $key) !== null;
+            }
+        }
+        return false;
+    }
+
+    private static function checked(string $file, string $code): string
+    {
+        try {
+            token_get_all($code, TOKEN_PARSE);
+        } catch (\ParseError) {
+            throw new \RuntimeException("Could not keep the setting: {$file} would not parse after it.");
+        }
+        return $code;
     }
 
     private static function write(string $file, string $code): void
@@ -88,7 +113,7 @@ final class ConfigFile
             throw new \RuntimeException("Cannot create {$directory}.");
         }
         $temporary = $file . '.' . bin2hex(random_bytes(4));
-        $previous = umask(0077); // it holds the bot's token
+        $previous = umask(0077); // it holds keys and the bot's token
         try {
             if (file_put_contents($temporary, $code) === false || !rename($temporary, $file)) {
                 @unlink($temporary);

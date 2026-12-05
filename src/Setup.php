@@ -70,7 +70,7 @@ final class Setup
 
     /**
      * The bot's token: the one kept, or one pasted from @BotFather, checked
-     * with Telegram and kept in biabot's own settings, ~/.bia/biabot.php.
+     * with Telegram and kept in the biabot part of Bia's config.
      *
      * @return array{Telegram, string}|null The bot, and its name.
      */

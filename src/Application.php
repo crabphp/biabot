@@ -167,12 +167,12 @@ final class Application
             Usage:
               biabot setup        Set it all up: the model, the bot, your account, the service
               biabot              Run the bot: Telegram in, Bia out
-              biabot init [token] Keep a bot token from @BotFather in ~/.bia/biabot.php
+              biabot init [token] Keep a bot token from @BotFather in Bia's config
               biabot service      Keep it running: systemd on Linux, launchd on macOS
               biabot --version
 
-            Its settings are in ~/.bia/biabot.php; Bia's, the model and its keys,
-            in ~/.bia/config.php. The bot works in ~/biabot.
+            Its settings are the biabot part of ~/.bia/config.php, beside Bia's
+            own (the model and its keys). The bot works in ~/biabot.
             TEXT;
     }
 }
