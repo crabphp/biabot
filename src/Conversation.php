@@ -29,6 +29,9 @@ final class Conversation
     private ?string $quiet = null;
     /** The model or effort changed while Bia worked: it is let go once done, to start again with them. */
     private bool $restart = false;
+    /** The reminder this turn does, and whether Bia failed it: it is tried again then. */
+    private ?int $reminder = null;
+    private bool $failedTurn = false;
     /** @var array<int, array{message: int, text: string, labels: list<string>, chosen: ?string}> The questions Bia waits on, by id. */
     private array $questions = [];
     private readonly Reply $reply;
@@ -42,6 +45,7 @@ final class Conversation
 
     /**
      * @param (\Closure(): void)|null $changed Told when Bia may have changed the reminders, or has gone quiet.
+     * @param (\Closure(int, bool): void)|null $reminded Told, once its turn is over, whether Bia did a reminder.
      */
     public function __construct(
         private readonly int $chat,
@@ -49,6 +53,7 @@ final class Conversation
         private readonly State $state,
         private readonly Settings $settings,
         private readonly ?\Closure $changed = null,
+        private readonly ?\Closure $reminded = null,
     ) {
         $format = $state->get("format:{$chat}");
         $this->reply = new Reply($chat, $telegram, $format === null ? $settings->rich : $format === 'rich');
@@ -100,9 +105,14 @@ final class Conversation
      * The owner wrote: a turn, or, while one runs, a word that steers it.
      *
      * @param list<string> $images Paths of the photos sent with it.
+     * @param int|null $reminder The reminder it hands Bia, told done or failed once the turn is over.
      */
-    public function say(string $text, array $images = []): void
+    public function say(string $text, array $images = [], ?int $reminder = null): void
     {
+        if ($reminder !== null) {
+            $this->reminder = $reminder;
+            $this->failedTurn = false;
+        }
         $this->stayAwake();
         $this->start();
         if (!$this->working) {
@@ -366,7 +376,11 @@ final class Conversation
             case 'stopped':
                 $this->reply->step();
                 break;
+            case 'note':
+                $this->reply->note((string) ($event['text'] ?? ''));
+                break;
             case 'error':
+                $this->failedTurn = true;
                 $this->failed((string) ($event['message'] ?? 'Something went wrong.'));
                 $this->reply->fail(self::error((string) ($event['message'] ?? 'Something went wrong.')));
                 break;
@@ -382,6 +396,7 @@ final class Conversation
                     $this->failed('Bia exited with code ' . ($event['code'] ?? '?') . ($errors === '' ? '' : ': ' . array_slice(explode("\n", $errors), -1)[0]));
                 }
                 if ($this->working) {
+                    $this->failedTurn = true;
                     $errors = (string) $event['errors'];
                     $line = $errors === '' ? 'exit code ' . ($event['code'] ?? '?') : (string) array_slice(explode("\n", $errors), -1)[0];
                     $this->reply->fail('Bia stopped: ' . $line);
@@ -395,6 +410,11 @@ final class Conversation
     {
         $this->reply->end();
         $this->working = false;
+        if ($this->reminder !== null) {
+            $reminder = $this->reminder;
+            $this->reminder = null;
+            ($this->reminded)?->__invoke($reminder, !$this->failedTurn);
+        }
         if ($this->restart) {
             $this->restart = false;
             $this->close(); // the next message starts it with the model chosen

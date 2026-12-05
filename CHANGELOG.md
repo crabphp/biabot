@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.1 (2026-12-05)
+
+Fixes from a review:
+
+- A reminder is done once Bia did it. One Bia failed (its session busy,
+  its model down) is tried again a minute later, three times, without
+  moving a routine's own time; it was marked done before Bia started.
+- A monthly reminder keeps its day: the 31st after a short month's 28th.
+- An older `/model` picker picks from the list it shows, not the newest.
+- The first words of a reply show at once; the rest are paced as before.
+- The last edit of a reply waits out Telegram's limits, and is sent anew
+  if it still fails, rather than leaving the preview.
+- A plugin's notes reach the chat, and its command no longer leaves the
+  chat working (with Bia 0.1.13).
+- Buttons work only in the owner's own private chat.
+- Moving 0.1's settings keeps a Bia command given as a list.
+- Needs Bia 0.1.13, which install.sh now fetches.
+
 ## 0.2.0 (2026-12-05)
 
 - biabot's settings are the `biabot` part of Bia's config, the Telegram

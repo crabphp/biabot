@@ -58,12 +58,24 @@ final class Reminders
                 created_at INTEGER NOT NULL
             )
             SQL);
+        $columns = array_column($this->pdo->query('PRAGMA table_info(reminders)')->fetchAll(), 'name');
+        if (!in_array('day', $columns, true)) {
+            // The day of the month a monthly one keeps, past the short months; and tries that failed.
+            $this->pdo->exec('ALTER TABLE reminders ADD COLUMN day INTEGER');
+            $this->pdo->exec('ALTER TABLE reminders ADD COLUMN failures INTEGER NOT NULL DEFAULT 0');
+            // When one Bia failed is tried again: its own time stays, for a routine's next.
+            $this->pdo->exec('ALTER TABLE reminders ADD COLUMN retry_at INTEGER');
+        }
+        $this->pdo->exec('CREATE INDEX IF NOT EXISTS reminders_pending ON reminders (done, paused, at)');
     }
+
+    /** Tries a reminder gets, a minute apart, when Bia fails to do it. */
+    public const TRIES = 3;
 
     public function add(int $chat, string $task, int $at, string $repeat = 'none'): int
     {
         $repeat = self::repeat($repeat) ?? throw new \InvalidArgumentException('repeat is one of: ' . implode(', ', self::REPEATS) . ', or "every N minutes", hours, days or weeks.');
-        $this->pdo->prepare('INSERT INTO reminders (chat, task, at, repeat, created_at) VALUES (?, ?, ?, ?, ?)')->execute([$chat, $task, $at, $repeat, time()]);
+        $this->pdo->prepare('INSERT INTO reminders (chat, task, at, repeat, created_at, day) VALUES (?, ?, ?, ?, ?, ?)')->execute([$chat, $task, $at, $repeat, time(), (int) date('j', $at)]);
         return (int) $this->pdo->lastInsertId();
     }
 
@@ -86,15 +98,17 @@ final class Reminders
      */
     public function due(?int $now = null): array
     {
-        $statement = $this->pdo->prepare('SELECT * FROM reminders WHERE done = 0 AND paused = 0 AND at <= ? ORDER BY at, id');
-        $statement->execute([$now ?? time()]);
+        $statement = $this->pdo->prepare('SELECT * FROM reminders WHERE done = 0 AND paused = 0 AND COALESCE(retry_at, at) <= ? ORDER BY at, id');
+        // An integer: COALESCE has no column type, so a string here would be greater than every time.
+        $statement->bindValue(1, $now ?? time(), \PDO::PARAM_INT);
+        $statement->execute();
         return array_map(self::row(...), $statement->fetchAll());
     }
 
     /** When the next reminder is due, in any chat, or null when none waits. */
     public function next(): ?int
     {
-        $at = $this->pdo->query('SELECT MIN(at) FROM reminders WHERE done = 0 AND paused = 0')->fetchColumn();
+        $at = $this->pdo->query('SELECT MIN(COALESCE(retry_at, at)) FROM reminders WHERE done = 0 AND paused = 0')->fetchColumn();
         return $at === null || $at === false ? null : (int) $at;
     }
 
@@ -122,32 +136,51 @@ final class Reminders
         }
         $reminder = self::row($row);
         $at = $reminder['at'] < time() ? (self::after($reminder['at'], $reminder['repeat'], time()) ?? $reminder['at']) : $reminder['at'];
-        $this->pdo->prepare('UPDATE reminders SET paused = 0, at = ? WHERE id = ?')->execute([$at, $id]);
+        $this->pdo->prepare('UPDATE reminders SET paused = 0, at = ?, retry_at = NULL, failures = 0 WHERE id = ?')->execute([$at, $id]);
         return true;
     }
 
     /**
-     * A reminder handed to Bia: a routine moves to its next time after now,
+     * A reminder Bia did: a routine moves to its next time after now,
      * however many it missed; one that does not repeat is done.
      */
     public function ran(int $id, ?int $now = null): void
     {
-        $statement = $this->pdo->prepare('SELECT at, repeat FROM reminders WHERE id = ?');
+        $statement = $this->pdo->prepare('SELECT at, repeat, day FROM reminders WHERE id = ?');
         $statement->execute([$id]);
         $row = $statement->fetch();
         if (!is_array($row)) {
             return;
         }
-        $next = self::after((int) $row['at'], (string) $row['repeat'], $now ?? time());
+        $next = self::after((int) $row['at'], (string) $row['repeat'], $now ?? time(), $row['day'] === null ? null : (int) $row['day']);
         $next === null
-            ? $this->pdo->prepare('UPDATE reminders SET done = 1 WHERE id = ?')->execute([$id])
-            : $this->pdo->prepare('UPDATE reminders SET at = ? WHERE id = ?')->execute([$next, $id]);
+            ? $this->pdo->prepare('UPDATE reminders SET done = 1, failures = 0, retry_at = NULL WHERE id = ?')->execute([$id])
+            : $this->pdo->prepare('UPDATE reminders SET at = ?, failures = 0, retry_at = NULL WHERE id = ?')->execute([$next, $id]);
+    }
+
+    /**
+     * Bia failed to do a reminder (its session busy, its model down): it is
+     * tried again a minute later, up to TRIES times, then given up as done.
+     *
+     * @return bool Whether it was given up.
+     */
+    public function failed(int $id, ?int $now = null): bool
+    {
+        $statement = $this->pdo->prepare('SELECT failures FROM reminders WHERE id = ?');
+        $statement->execute([$id]);
+        $failures = (int) $statement->fetchColumn() + 1;
+        if ($failures >= self::TRIES) {
+            $this->ran($id, $now);
+            return true;
+        }
+        $this->pdo->prepare('UPDATE reminders SET failures = ?, retry_at = ? WHERE id = ?')->execute([$failures, ($now ?? time()) + 60, $id]);
+        return false;
     }
 
     /**
      * The first time after $at a repeat comes to past $now; null for one that does not repeat.
      */
-    public static function after(int $at, string $repeat, int $now): ?int
+    public static function after(int $at, string $repeat, int $now, ?int $day = null): ?int
     {
         $repeat = self::repeat($repeat);
         if ($repeat === null || $repeat === 'none') {
@@ -162,7 +195,7 @@ final class Reminders
             $repeat = "+{$match[1]} {$match[2]}"; // days and weeks keep the time of day, across a clock change
         }
         $time = (new \DateTimeImmutable())->setTimestamp($at);
-        $day = (int) $time->format('j');
+        $day ??= (int) $time->format('j');
         do {
             $time = match ($repeat) {
                 'hourly' => $time->modify('+1 hour'),

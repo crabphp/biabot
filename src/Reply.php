@@ -33,6 +33,8 @@ final class Reply
     private string $text = '';
     private bool $changed = false;
     private float $shown = 0.0;
+    /** Whether this step's words are on screen yet: the first are shown at once, the rest paced. */
+    private bool $worded = false;
     /** The classic message being written, and what it shows. */
     private ?int $live = null;
     private string $liveText = '';
@@ -115,6 +117,16 @@ final class Reply
         $this->plain($message);
     }
 
+    /** A note for the owner, as a plugin's: after what Bia wrote, as it is. */
+    public function note(string $text): void
+    {
+        if (trim($text) === '') {
+            return;
+        }
+        $this->step();
+        $this->plain($text);
+    }
+
     /** The turn is over. */
     public function end(): void
     {
@@ -129,6 +141,9 @@ final class Reply
     {
         if (!$this->active) {
             return null;
+        }
+        if ($this->changed && !$this->worded && trim($this->text) !== '') {
+            return 0.0; // the first words of a step: no wait behind the typing
         }
         if ($this->changed) {
             $wait = $this->richMessages ? self::DRAFT_EVERY : self::EDIT_EVERY;
@@ -154,6 +169,7 @@ final class Reply
     {
         $this->text = '';
         $this->changed = false;
+        $this->worded = false;
         $this->live = null;
         $this->liveText = '';
         $this->draft = random_int(1, 2_147_483_647);
@@ -165,6 +181,7 @@ final class Reply
         $this->shown = microtime(true);
         $this->changed = false;
         $text = trim($this->text);
+        $this->worded = $this->worded || $text !== '';
         try {
             if ($this->richMessages) {
                 $this->showDraft($text);
@@ -226,10 +243,13 @@ final class Reply
     private function finish(int $live, string $text): void
     {
         $parts = Markdown::split($text, self::CLASSIC);
+        $first = (string) array_shift($parts);
         try {
-            $this->edit($live, (string) array_shift($parts));
+            $this->edit($live, $first, final: true);
         } catch (TelegramError $error) {
-            fwrite(STDERR, "biabot: a reply was not finished: {$error->getMessage()}\n");
+            // The message would stay a preview: the whole of it is sent anew.
+            fwrite(STDERR, "biabot: a reply could not be finished in place ({$error->getMessage()}): sent anew\n");
+            $this->classic($first);
         }
         foreach ($parts as $part) {
             $this->classic($part);
@@ -239,10 +259,12 @@ final class Reply
     /**
      * @throws TelegramError
      */
-    private function edit(int $message, string $markdown): void
+    private function edit(int $message, string $markdown, bool $final = false): void
     {
+        $parameters = ['chat_id' => $this->chat, 'message_id' => $message, 'text' => Html::from($markdown), 'parse_mode' => 'HTML'];
         try {
-            $this->telegram->call('editMessageText', ['chat_id' => $this->chat, 'message_id' => $message, 'text' => Html::from($markdown), 'parse_mode' => 'HTML']);
+            // A preview may be skipped; the last edit makes the reply whole, so it waits out a limit.
+            $final ? $this->telegram->deliver('editMessageText', $parameters) : $this->telegram->call('editMessageText', $parameters);
         } catch (TelegramError $error) {
             if (str_contains($error->getMessage(), 'not modified')) {
                 return; // it already says this

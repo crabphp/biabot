@@ -16,7 +16,7 @@ use Crab\Engine\EventLoop\StreamSelectEventLoop;
  */
 final class Application
 {
-    public const VERSION = '0.2.0';
+    public const VERSION = '0.2.1';
 
     /**
      * @param list<string> $arguments

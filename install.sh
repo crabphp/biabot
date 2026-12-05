@@ -9,8 +9,8 @@
 # and your Telegram account, and starts it as a service.
 set -eu
 
-# The first Bia with `bia --stdio`, which biabot drives.
-BIA_NEEDED=0.1.12
+# The first Bia whose `bia --stdio` asks its questions of biabot.
+BIA_NEEDED=0.1.13
 
 main() {
     dir="${BIABOT_INSTALL_DIR:-$HOME/.local/bin}"

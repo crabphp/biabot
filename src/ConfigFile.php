@@ -47,11 +47,16 @@ final class ConfigFile
      *
      * @param list<string> $keys
      */
-    public static function set(string $file, array $keys, string|int|float|bool $value): void
+    /**
+     * @param list<string> $keys
+     * @param string|int|float|bool|list<string> $value A list, as the command that runs Bia may be.
+     */
+    public static function set(string $file, array $keys, string|int|float|bool|array $value): void
     {
         self::ensure($file);
         $code = (string) file_get_contents($file);
-        self::write($file, self::checked($file, self::with($code, ['biabot', ...$keys], var_export($value, true))));
+        $literal = is_array($value) ? '[' . implode(', ', array_map(static fn (mixed $item): string => var_export((string) $item, true), $value)) . ']' : var_export($value, true);
+        self::write($file, self::checked($file, self::with($code, ['biabot', ...$keys], $literal)));
     }
 
     /** Writes biabot's section, at its defaults, when the config has none. */

@@ -38,7 +38,7 @@ final class Gateway
     private ?\Closure $nudge = null;
     /** @var array{at: float, current: string, effort: string, models: list<string>, efforts: list<string>}|null Bia's models, as `bia models` listed them. */
     private ?array $catalog = null;
-    /** @var array<int, array{provider: ?string, models: list<string>, page: int}> The model picker each chat was shown: its providers when models is empty. */
+    /** @var array<int, array<int, array{provider: ?string, models: list<string>, page: int}>> Each model picker shown, by chat and its message: its providers when models is empty. */
     private array $pickers = [];
     private const PAGE = 8;
     private string $username = '';
@@ -136,9 +136,9 @@ final class Gateway
                 if ($conversation->busy()) {
                     continue; // after this turn: its end looks again
                 }
-                $this->reminders->ran($reminder['id']);
+                // Done once Bia did it: a turn that fails tries it again, a minute later.
                 $conversation->say("[Reminder #{$reminder['id']} the user set: " . Reminders::describe($reminder)
-                    . ". They are not writing now: what you reply is sent to them.]\n\n" . $reminder['task']);
+                    . ". They are not writing now: what you reply is sent to them.]\n\n" . $reminder['task'], reminder: $reminder['id']);
             }
             $next = $this->reminders->next();
             $wait = min(30.0, max(0.2, $next === null ? 30.0 : $next - microtime(true) + 0.05));
@@ -149,6 +149,17 @@ final class Gateway
             }, $cancellation);
             $this->nudge = null;
         }
+    }
+
+    /** A reminder's turn is over: done, or tried again later when Bia failed it. */
+    private function reminded(int $id, bool $done): void
+    {
+        if ($done) {
+            $this->reminders->ran($id);
+        } elseif ($this->reminders->failed($id)) {
+            ($this->say)("Reminder #{$id}: Bia failed it " . Reminders::TRIES . ' times; given up.');
+        }
+        $this->remindersChanged();
     }
 
     /** Bia changed a reminder, or a turn ended: the scheduler looks again. */
@@ -351,8 +362,8 @@ final class Gateway
         $chat = (int) ($query['message']['chat']['id'] ?? 0);
         $data = (string) ($query['data'] ?? '');
         $answer = null;
-        if ($owner === null || (int) ($query['from']['id'] ?? 0) !== $owner) {
-            $answer = null;
+        if ($owner === null || (int) ($query['from']['id'] ?? 0) !== $owner || $chat !== $owner || ($query['message']['chat']['type'] ?? '') !== 'private') {
+            $answer = null; // the owner's buttons, in the owner's own chat, alone
         } elseif (preg_match('/^m([vbpse]):(.+)$/', $data, $match) === 1) {
             $answer = $this->picked($chat, $match[1], $match[2], (int) ($query['message']['message_id'] ?? 0));
         } elseif (preg_match('/^r:([prc]):(\d+)$/', $data, $match) === 1) {
@@ -459,7 +470,7 @@ final class Gateway
 
     private function conversation(int $chat): Conversation
     {
-        return $this->conversations[$chat] ??= new Conversation($chat, $this->telegram, $this->state, $this->settings, $this->remindersChanged(...));
+        return $this->conversations[$chat] ??= new Conversation($chat, $this->telegram, $this->state, $this->settings, $this->remindersChanged(...), $this->reminded(...));
     }
 
     /**
@@ -487,22 +498,26 @@ final class Gateway
                 $this->notify($chat, "No model's name holds \"{$argument}\". /model lists them all.");
                 return;
             }
-            $this->pickers[$chat] = ['provider' => null, 'models' => $models, 'page' => 0];
+            $this->showPicker($chat, ['provider' => null, 'models' => $models, 'page' => 0]);
         } else {
-            $this->pickers[$chat] = ['provider' => null, 'models' => [], 'page' => 0];
+            $this->showPicker($chat, ['provider' => null, 'models' => [], 'page' => 0]);
         }
-        $this->showPicker($chat);
     }
 
     /**
      * The providers, each opened to its models; or a page of models, one a
      * row so its whole name shows, a provider's without its prefix.
      */
-    private function showPicker(int $chat, int $message = 0): void
+    /**
+     * Shows a picker, new or in its own message; each message keeps its own,
+     * so an older one's buttons pick from what it shows.
+     *
+     * @param array{provider: ?string, models: list<string>, page: int} $picker
+     */
+    private function showPicker(int $chat, array $picker, int $message = 0): void
     {
-        $picker = $this->pickers[$chat] ?? null;
         $catalog = $this->catalog;
-        if ($picker === null || $catalog === null) {
+        if ($catalog === null) {
             return;
         }
         $current = $this->state->get("model:{$chat}") ?? $this->settings->model ?? $catalog['current'];
@@ -542,13 +557,19 @@ final class Gateway
                 : ($picker['provider'] !== null ? "{$picker['provider']}'s models:" : 'Models found:'));
         $parameters = ['chat_id' => $chat, 'text' => $text, 'reply_markup' => ['inline_keyboard' => $keyboard]];
         try {
-            $message === 0
-                ? $this->telegram->deliver('sendMessage', $parameters)
-                : $this->telegram->call('editMessageText', ['message_id' => $message, ...$parameters]);
+            if ($message === 0) {
+                $sent = $this->telegram->deliver('sendMessage', $parameters);
+                $message = (int) ($sent['message_id'] ?? 0);
+            } else {
+                $this->telegram->call('editMessageText', ['message_id' => $message, ...$parameters]);
+            }
         } catch (TelegramError $error) {
             if (!str_contains($error->getMessage(), 'not modified')) {
                 ($this->say)("Telegram: {$error->getMessage()}");
             }
+        }
+        if ($message !== 0) {
+            $this->pickers[$chat][$message] = $picker;
         }
     }
 
@@ -580,7 +601,7 @@ final class Gateway
      */
     private function picked(int $chat, string $kind, string $value, int $message): ?string
     {
-        $picker = $this->pickers[$chat] ?? null;
+        $picker = $this->pickers[$chat][$message] ?? null;
         $catalog = $this->catalog;
         if ($picker === null || $catalog === null) {
             return null;
@@ -592,13 +613,13 @@ final class Gateway
                 return null;
             }
             $models = array_values(array_filter($catalog['models'], static fn (string $model): bool => str_starts_with($model, $provider . '/') || ($provider === '' && !str_contains($model, '/'))));
-            $this->pickers[$chat] = ['provider' => $provider, 'models' => $models, 'page' => 0];
+            $picker = ['provider' => $provider, 'models' => $models, 'page' => 0];
             $done = $provider;
         } elseif ($kind === 'b') {
-            $this->pickers[$chat] = ['provider' => null, 'models' => [], 'page' => 0];
+            $picker = ['provider' => null, 'models' => [], 'page' => 0];
             $done = 'Providers';
         } elseif ($kind === 'p') {
-            $this->pickers[$chat]['page'] = max(0, (int) $value);
+            $picker['page'] = max(0, (int) $value);
             $done = 'Page ' . ((int) $value + 1);
         } elseif ($kind === 's') {
             $model = $picker['models'][(int) $value] ?? null;
@@ -613,7 +634,7 @@ final class Gateway
             $this->conversation($chat)->reconfigure();
             $done = 'Thinking: ' . $value;
         }
-        $this->showPicker($chat, $message);
+        $this->showPicker($chat, $picker, $message);
         return $done;
     }
 

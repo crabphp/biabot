@@ -19,6 +19,35 @@ final class RemindersTest extends TestCase
         self::assertNull(Reminders::after($january, 'none', $january));
     }
 
+    public function testAMonthlyOneKeepsItsDayPastTheShortMonths(): void
+    {
+        $reminders = new Reminders(sys_get_temp_dir() . '/biabot-reminders-' . bin2hex(random_bytes(4)) . '.sqlite');
+        $january = (new \DateTimeImmutable('2027-01-31 09:00'))->getTimestamp();
+        $id = $reminders->add(5, 'Pay rent.', $january, 'monthly');
+        $reminders->ran($id, $january);
+        self::assertSame('2027-02-28 09:00', date('Y-m-d H:i', $reminders->list(5)[0]['at']));
+        $reminders->ran($id, $reminders->list(5)[0]['at']);
+        self::assertSame('2027-03-31 09:00', date('Y-m-d H:i', $reminders->list(5)[0]['at']), 'Back to the 31st, not the 28th again.');
+    }
+
+    public function testOneBiaFailedIsTriedAgainWithoutMovingItsTime(): void
+    {
+        $reminders = new Reminders(sys_get_temp_dir() . '/biabot-reminders-' . bin2hex(random_bytes(4)) . '.sqlite');
+        $seven = (new \DateTimeImmutable('2026-12-05 07:00'))->getTimestamp();
+        $id = $reminders->add(5, 'Weather.', $seven, 'daily');
+
+        self::assertFalse($reminders->failed($id, $seven));
+        self::assertSame([], $reminders->due($seven + 30), 'Not again at once.');
+        self::assertSame([$id], array_column($reminders->due($seven + 61), 'id'), 'Again a minute later.');
+        $reminders->ran($id, $seven + 61);
+        self::assertSame('2026-12-06 07:00', date('Y-m-d H:i', $reminders->list(5)[0]['at']), 'Done late, the routine keeps 07:00.');
+
+        self::assertFalse($reminders->failed($id, $seven + 86_400));
+        self::assertFalse($reminders->failed($id, $seven + 86_400 + 61));
+        self::assertTrue($reminders->failed($id, $seven + 86_400 + 122), 'Given up after three tries…');
+        self::assertSame('2026-12-07 07:00', date('Y-m-d H:i', $reminders->list(5)[0]['at']), '…and on to its next time.');
+    }
+
     public function testAnIntervalOfItsOwn(): void
     {
         $noon = (new \DateTimeImmutable('2026-12-05 12:00'))->getTimestamp();

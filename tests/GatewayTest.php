@@ -190,7 +190,7 @@ final class GatewayTest extends TestCase
             \Crab\Engine\Async\Task::spawn(\Crab\Engine\EventLoop::current(), static function () use ($fake, $cancellation, $routine): void {
                 Run::until(static fn (): bool => count($fake->said()) === 2);
                 $list = array_values(array_filter($fake->calls, static fn (array $call): bool => $call[0] === 'sendMessage' && str_starts_with($call[1]['text'], 'Your reminders')))[0][2];
-                $fake->batches[] = [['callback_query' => ['id' => 'cb', 'from' => ['id' => 5], 'data' => "r:p:{$routine}", 'message' => ['message_id' => $list, 'chat' => ['id' => 5]]]]];
+                $fake->batches[] = [['callback_query' => ['id' => 'cb', 'from' => ['id' => 5], 'data' => "r:p:{$routine}", 'message' => ['message_id' => $list, 'chat' => ['id' => 5, 'type' => 'private']]]]];
                 Run::until(static fn (): bool => $fake->sent('answerCallbackQuery') !== []);
                 $cancellation->cancel();
             });
@@ -225,7 +225,7 @@ final class GatewayTest extends TestCase
             \Crab\Engine\Async\Task::spawn(\Crab\Engine\EventLoop::current(), static function () use ($fake, $cancellation): void {
                 Run::until(static fn (): bool => $fake->sent('sendMessage') !== []);
                 $picker = $fake->calls[array_key_last(array_filter($fake->calls, static fn (array $call): bool => $call[0] === 'sendMessage'))][2];
-                $press = static fn (string $data): array => ['callback_query' => ['id' => $data, 'from' => ['id' => 5], 'data' => $data, 'message' => ['message_id' => $picker, 'chat' => ['id' => 5]]]];
+                $press = static fn (string $data): array => ['callback_query' => ['id' => $data, 'from' => ['id' => 5], 'data' => $data, 'message' => ['message_id' => $picker, 'chat' => ['id' => 5, 'type' => 'private']]]];
                 $fake->batches[] = [$press('mv:0'), $press('ms:1'), $press('me:low')];
                 Run::until(static fn (): bool => count($fake->sent('answerCallbackQuery')) === 3);
                 $fake->batches[] = [FakeTelegram::message(5, 'model')];
@@ -249,6 +249,78 @@ final class GatewayTest extends TestCase
         self::assertSame('fake/two low', $fake->said()[1], 'Bia started with them, the conversation the same.');
         $found = array_values(array_filter($fake->sent('sendMessage'), static fn (array $message): bool => str_starts_with($message['text'], 'Model: fake/two')));
         self::assertSame(['three · other'], array_column($found[0]['reply_markup']['inline_keyboard'][0], 'text'), 'Words find the models whose names hold them, each saying its provider.');
+    }
+
+    public function testAReminderBiaFailedStaysToBeTriedAgain(): void
+    {
+        $fake = new FakeTelegram();
+        $state = new State($this->home . '/telegram/state.sqlite');
+        $state->set('owner', '5');
+        $reminders = new \Biabot\Reminders($this->home . '/telegram/state.sqlite');
+        $id = $reminders->add(5, 'FAILME', time() - 1);
+        Run::loop(function (Cancellation $cancellation) use ($fake, $state): void {
+            $gateway = new Gateway($this->settings(), $fake->telegram(), $state, static function (): void {});
+            \Crab\Engine\Async\Task::spawn(\Crab\Engine\EventLoop::current(), static function () use ($fake, $cancellation): void {
+                Run::until(static fn (): bool => $fake->said() !== []);
+                \Crab\Engine\Async\Async::sleep(\Crab\Engine\EventLoop::current(), 0.3);
+                $cancellation->cancel();
+            });
+            try {
+                $gateway->run($cancellation);
+            } catch (\Crab\Engine\Async\CancelledException) {
+            }
+        });
+
+        self::assertStringContainsString('503', $fake->said()[0]);
+        self::assertSame([$id], array_column($reminders->list(5), 'id'), 'Not lost: Bia failed it.');
+        self::assertSame([], $reminders->due(), 'And not hammered: tried again a minute later.');
+        self::assertSame([$id], array_column($reminders->due(time() + 61), 'id'));
+    }
+
+    public function testAnOlderPickerPicksFromWhatItShows(): void
+    {
+        $fake = new FakeTelegram();
+        $state = new State($this->home . '/state.sqlite');
+        $state->set('owner', '5');
+        $fake->batches = [[FakeTelegram::message(5, '/model fake')], [FakeTelegram::message(5, '/model three')]];
+        Run::loop(function (Cancellation $cancellation) use ($fake, $state): void {
+            $gateway = new Gateway($this->settings(), $fake->telegram(), $state, static function (): void {});
+            \Crab\Engine\Async\Task::spawn(\Crab\Engine\EventLoop::current(), static function () use ($fake, $cancellation): void {
+                Run::until(static fn (): bool => count($fake->sent('sendMessage')) === 2);
+                $first = array_values(array_filter($fake->calls, static fn (array $call): bool => $call[0] === 'sendMessage'))[0][2];
+                $fake->batches[] = [['callback_query' => ['id' => 'old', 'from' => ['id' => 5], 'data' => 'ms:1', 'message' => ['message_id' => $first, 'chat' => ['id' => 5, 'type' => 'private']]]]];
+                Run::until(static fn (): bool => $fake->sent('answerCallbackQuery') !== []);
+                $cancellation->cancel();
+            });
+            try {
+                $gateway->run($cancellation);
+            } catch (\Crab\Engine\Async\CancelledException) {
+            }
+        });
+
+        self::assertSame('Model: fake/two', $fake->sent('answerCallbackQuery')[0]['text'], "The second of the first picker's list, not of the newer one's.");
+        self::assertSame('fake/two', $state->get('model:5'));
+    }
+
+    public function testAPluginsNoteIsShownAndTheChatIsFreeAfter(): void
+    {
+        $fake = new FakeTelegram();
+        $state = new State($this->home . '/state.sqlite');
+        $state->set('owner', '5');
+        $fake->batches = [[FakeTelegram::message(5, '/standup')], [], [FakeTelegram::message(5, 'hi')]];
+        Run::loop(function (Cancellation $cancellation) use ($fake, $state): void {
+            $gateway = new Gateway($this->settings(), $fake->telegram(), $state, static function (): void {});
+            \Crab\Engine\Async\Task::spawn(\Crab\Engine\EventLoop::current(), static function () use ($fake, $cancellation): void {
+                Run::until(static fn (): bool => count($fake->said()) === 2);
+                $cancellation->cancel();
+            });
+            try {
+                $gateway->run($cancellation);
+            } catch (\Crab\Engine\Async\CancelledException) {
+            }
+        });
+
+        self::assertSame(['Nothing new today', 'Echo: hi'], $fake->said());
     }
 
     private function settings(): Settings

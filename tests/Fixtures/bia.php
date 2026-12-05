@@ -33,6 +33,17 @@ while (($line = fgets(STDIN)) !== false) {
         $out(['type' => 'session', 'id' => $session]);
     }
     $text = (string) $input['text'];
+    if (str_contains($text, 'FAILME')) {
+        $out(['type' => 'turn']);
+        $out(['type' => 'error', 'message' => 'The model provider answered 503.']);
+        $out(['type' => 'idle']);
+        continue;
+    }
+    if ($text === '/standup') {
+        $out(['type' => 'note', 'text' => 'Nothing new today']);
+        $out(['type' => 'idle']);
+        continue;
+    }
     if ($text === 'ask') {
         $out(['type' => 'question', 'id' => 1, 'text' => 'Tea or coffee?', 'choices' => [['label' => 'Tea', 'detail' => ''], ['label' => 'Coffee', 'detail' => '']]]);
         $answer = json_decode((string) fgets(STDIN), true);

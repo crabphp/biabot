@@ -59,7 +59,7 @@ final class MarkdownTest extends TestCase
     {
         $home = sys_get_temp_dir() . '/biabot-config-' . bin2hex(random_bytes(4));
         mkdir($home);
-        file_put_contents($home . '/config.php', "<?php return ['model' => ['name' => 'x'], 'telegram' => ['token' => '333:ccccccccccccccccccccccccccccccccccc', 'owner' => 5, 'model' => 'p/m', 'workspace' => '~/old']];\n");
+        file_put_contents($home . '/config.php', "<?php return ['model' => ['name' => 'x'], 'telegram' => ['token' => '333:ccccccccccccccccccccccccccccccccccc', 'owner' => 5, 'model' => 'p/m', 'workspace' => '~/old', 'bia' => ['php', '/opt/bia/bin/bia']]];\n");
         $settings = Settings::load($home);
         self::assertSame('333:ccccccccccccccccccccccccccccccccccc', $settings->token, 'Read from where 0.1 kept it.');
         self::assertSame(5, $settings->owner);
@@ -70,5 +70,6 @@ final class MarkdownTest extends TestCase
         $biabot = (require $home . '/config.php')['biabot'];
         self::assertSame(['333:ccccccccccccccccccccccccccccccccccc', 5, 'classic'], [$biabot['telegram']['token'], $biabot['telegram']['owner'], $biabot['telegram']['format']]);
         self::assertSame(['p/m', '~/old'], [$biabot['model'], $biabot['workspace']], 'Moved under biabot, which is read from then on.');
+        self::assertSame(['php', '/opt/bia/bin/bia'], $biabot['bia'], 'A command given as a list stays one.');
     }
 }

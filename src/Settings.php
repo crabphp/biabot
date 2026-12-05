@@ -107,8 +107,9 @@ final readonly class Settings
             }
         }
         foreach (['model', 'effort', 'workspace', 'idle', 'bia'] as $key) {
-            if (is_scalar($values[$key] ?? null)) {
-                ConfigFile::set($file, [$key], $values[$key]);
+            $value = $values[$key] ?? null;
+            if (is_scalar($value) || (is_array($value) && array_is_list($value) && $value !== [])) {
+                ConfigFile::set($file, [$key], $value); // the command that runs Bia may be a list
             }
         }
     }
