@@ -27,6 +27,7 @@ final class Application
         try {
             return match ($arguments[0] ?? '') {
                 '', 'run' => self::serve(),
+                'setup' => self::loop(static fn (Cancellation $cancellation): int => (new Setup())->run($cancellation)),
                 'init' => self::init($arguments[1] ?? null),
                 'service' => self::service(),
                 'mcp' => self::mcp($arguments),
@@ -105,58 +106,14 @@ final class Application
     }
 
     /**
-     * Keeps biabot running: a systemd user service, started now and with the
-     * machine, and again whenever it stops.
+     * Keeps biabot running: a systemd user service on Linux, a launchd
+     * agent on macOS, started now and with the machine.
      */
     private static function service(): int
     {
-        if (PHP_OS_FAMILY !== 'Linux' || !is_dir('/run/systemd/system')) {
-            throw new \RuntimeException('biabot service sets up systemd, on Linux. Elsewhere, keep `biabot` running yourself, as with a launchd agent on macOS.');
-        }
-        Settings::load(); // a missing token is told now, not in the journal
-        $home = (string) getenv('HOME');
-        $unit = $home . '/.config/systemd/user/biabot.service';
-        $script = (string) realpath(dirname(__DIR__) . '/bin/biabot');
-        $php = PHP_BINARY;
-        $environment = 'Environment=PATH=' . (string) getenv('PATH');
-        if (($bia = getenv('BIA_HOME')) !== false && $bia !== '') {
-            $environment .= "\nEnvironment=BIA_HOME={$bia}";
-        }
-        $directory = dirname($unit);
-        if (!is_dir($directory) && !mkdir($directory, 0755, true) && !is_dir($directory)) {
-            throw new \RuntimeException("Cannot create {$directory}.");
-        }
-        file_put_contents($unit, <<<UNIT
-            [Unit]
-            Description=Biabot: Bia on Telegram
-            Wants=network-online.target
-            After=network-online.target
-
-            [Service]
-            Type=simple
-            ExecStart={$php} {$script}
-            WorkingDirectory={$home}
-            {$environment}
-            Restart=always
-            RestartSec=5
-            # Each Bia is told to stop, and given a moment.
-            TimeoutStopSec=20
-
-            [Install]
-            WantedBy=default.target
-
-            UNIT);
-        foreach ([['daemon-reload'], ['enable', '--now', 'biabot.service'], ['restart', 'biabot.service']] as $arguments) {
-            $command = 'systemctl --user ' . implode(' ', array_map(escapeshellarg(...), $arguments));
-            passthru($command, $status);
-            if ($status !== 0) {
-                throw new \RuntimeException("{$command} failed.");
-            }
-        }
-        $linger = trim((string) shell_exec('loginctl show-user ' . escapeshellarg((string) get_current_user()) . ' -p Linger --value 2>/dev/null'));
-        fwrite(STDOUT, "biabot runs as a service now, and again whenever it stops: {$unit}\n"
-            . "Its log: journalctl --user -u biabot -f\n"
-            . ($linger === 'yes' ? '' : "To keep it running while you are logged out: loginctl enable-linger\n"));
+        Settings::load(); // a missing token is told now, not in the log
+        $log = Service::install();
+        fwrite(STDOUT, "biabot runs as a service now, and again whenever it stops.\nIts log: {$log}\n");
         return 0;
     }
 
@@ -207,9 +164,10 @@ final class Application
             biabot - Bia on Telegram
 
             Usage:
+              biabot setup        Set it all up: the model, the bot, your account, the service
               biabot              Run the bot: Telegram in, Bia out
               biabot init [token] Keep a bot token from @BotFather in Bia's config
-              biabot service      Keep it running: a systemd user service
+              biabot service      Keep it running: systemd on Linux, launchd on macOS
               biabot --version
 
             Bia must be set up first (bia doctor). Settings live in Bia's config,

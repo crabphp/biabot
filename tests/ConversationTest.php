@@ -127,8 +127,7 @@ final class ConversationTest extends TestCase
             $conversation->close();
         });
 
-        [, $biabot] = Settings::self();
-        self::assertSame(json_encode([$biabot, 'mcp', '--chat', '42']), $fake->said()[0]);
+        self::assertSame(json_encode([...array_slice(Settings::self(), 1), 'mcp', '--chat', '42']), $fake->said()[0]);
     }
 
     private function settings(): Settings

@@ -1,0 +1,166 @@
+name: Release
+
+# Push a tag v1.2.3 (or v1.2.3-beta.1) and this builds biabot as one executable
+# for each platform, with PHP inside, and publishes them as a GitHub release,
+# its notes the CHANGELOG's section for that version.
+# Run it by hand (Actions → Release → Run workflow) to build without releasing.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # static-php-cli, which compiles the PHP inside the binary from .build/craft.yml.
+  SPC_VERSION: '2.8.5'
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag names the version biabot reports, and the CHANGELOG has it
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n "s/.*public const VERSION = '\(.*\)';/\1/p" src/Application.php)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME but Application::VERSION is $version"
+            exit 1
+          fi
+          if ! grep -q "^## $version " CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section '## $version (date)'"
+            exit 1
+          fi
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, openssl, pcntl, posix, pdo_sqlite
+          coverage: none
+      - name: Install what composer.lock pins
+        run: |
+          composer install --no-interaction --no-progress
+          composer show crabphp/framework | grep -E '^versions'
+      - run: composer test
+
+  phar:
+    name: PHAR
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, openssl, pdo_sqlite
+          coverage: none
+      - run: .build/build.sh phar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: phar
+          path: dist/biabot.phar
+
+  binary:
+    name: ${{ matrix.target }}
+    needs: phar
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, runner: ubuntu-24.04, spc: spc-linux-x86_64 }
+          - { target: linux-aarch64, runner: ubuntu-24.04-arm, spc: spc-linux-aarch64 }
+          - { target: macos-x86_64, runner: macos-15-intel, spc: spc-macos-x86_64 }
+          - { target: macos-aarch64, runner: macos-15, spc: spc-macos-aarch64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: phar
+          path: dist
+      - name: Download static-php-cli
+        run: |
+          curl -fsSL -o spc.tar.gz "https://github.com/crazywhalecc/static-php-cli/releases/download/${SPC_VERSION}/${{ matrix.spc }}.tar.gz"
+          tar xzf spc.tar.gz
+          chmod +x spc
+          ./spc --version
+      # PHP is compiled once for each craft.yml and spc version, then kept.
+      - uses: actions/cache@v6
+        with:
+          path: .build/spc/buildroot/bin/micro.sfx
+          key: micro-${{ matrix.target }}-${{ env.SPC_VERSION }}-${{ hashFiles('.build/craft.yml') }}
+      - name: Build PHP and join biabot to it
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPC: ${{ github.workspace }}/spc
+        run: |
+          # The cache keeps micro.sfx alone; the craft.yml beside it says which it is.
+          if [ -f .build/spc/buildroot/bin/micro.sfx ]; then cp .build/craft.yml .build/spc/craft.yml; fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            # In Alpine, against musl, so the binary runs on any Linux. Not a job container:
+            # GitHub's actions do not run in Alpine on arm64.
+            docker run --rm -v "$PWD:$PWD" -w "$PWD" -e GITHUB_TOKEN -e SPC -e HOST="$(id -u):$(id -g)" alpine:3.22 \
+              sh -c 'apk add --no-cache curl > /dev/null && .build/build.sh binary; status=$?; chown -R "$HOST" dist .build/spc; exit $status'
+          else
+            .build/build.sh binary
+          fi
+      - name: Smoke test
+        run: |
+          version=$(sed -n "s/.*public const VERSION = '\(.*\)';/\1/p" src/Application.php)
+          test "$(dist/biabot --version)" = "$version"
+          dist/biabot --help > /dev/null
+          # HTTPS with the system's certificates: Telegram refusing a made-up token means the
+          # connection was verified; a certificate failure says "could not be reached".
+          export BIA_HOME="$RUNNER_TEMP/bia"
+          out=$(dist/biabot init 1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -Eq 'Not Found|Unauthorized'
+          ls -l dist/biabot
+      - name: Pack
+        run: |
+          # Named without the version, so releases/latest/download/biabot-<target>.tar.gz always works.
+          tar czf "dist/biabot-${{ matrix.target }}.tar.gz" -C dist biabot
+      - uses: actions/upload-artifact@v7
+        with:
+          name: biabot-${{ matrix.target }}
+          path: dist/biabot-${{ matrix.target }}.tar.gz
+
+  release:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: binary
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum biabot-*.tar.gz biabot.phar > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # The CHANGELOG's section for this version, without its heading.
+          awk -v head="## $version " 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          prerelease=''
+          case "$version" in *-*) prerelease='--prerelease' ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "biabot $version" \
+            --notes-file notes.md \
+            $prerelease

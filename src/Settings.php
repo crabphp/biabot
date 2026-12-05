@@ -82,13 +82,19 @@ final readonly class Settings
     }
 
     /**
-     * The command that runs this biabot, as Bia starts its MCP server.
+     * The command that runs this biabot, as a service or as Bia starts its
+     * MCP server: the binary, with PHP inside; or PHP and biabot.phar; or
+     * PHP and bin/biabot, from source.
      *
      * @return list<string>
      */
     public static function self(): array
     {
-        return [PHP_BINARY, (string) realpath(dirname(__DIR__) . '/bin/biabot')];
+        if (PHP_SAPI === 'micro') {
+            return [(string) (realpath(PHP_BINARY) ?: PHP_BINARY)];
+        }
+        $phar = \Phar::running(false);
+        return [PHP_BINARY, $phar !== '' ? $phar : (string) realpath(dirname(__DIR__) . '/bin/biabot')];
     }
 
     private static function expand(string $path): string

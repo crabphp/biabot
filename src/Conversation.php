@@ -238,11 +238,11 @@ final class Conversation
      */
     private function tools(): string
     {
-        [$php, $biabot] = Settings::self();
+        $self = Settings::self();
         $file = dirname($this->settings->state()) . "/mcp-{$this->chat}.json";
         $config = json_encode(['mcpServers' => ['biabot' => [
-            'command' => $php,
-            'args' => [$biabot, 'mcp', '--chat', (string) $this->chat],
+            'command' => $self[0],
+            'args' => [...array_slice($self, 1), 'mcp', '--chat', (string) $this->chat],
             'env' => ['BIA_HOME' => $this->settings->home],
         ]]], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         if (!is_dir(dirname($file))) {

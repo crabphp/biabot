@@ -1,0 +1,20 @@
+# The PHP biabot's binary runs on, built by static-php-cli (`spc craft`): the
+# extensions biabot and the parts of Crab it loads call.
+#
+#   ctype, filter, mbstring, pcntl, posix, tokenizer, zlib: called
+#   pdo, pdo_sqlite: its state, the reminders
+#   openssl: HTTPS to Telegram
+#   phar: the binary carries biabot as one
+php-version: 8.4
+extensions: ctype,filter,mbstring,openssl,pcntl,pdo,pdo_sqlite,phar,posix,tokenizer,zlib
+sapi: micro
+build-options:
+  # Not UPX: a packed binary unpacks itself on every start.
+  with-upx-pack: false
+  without-micro-ext-test: true
+  with-hardcoded-ini:
+    - memory_limit=256M
+    - display_errors=stderr
+    - error_reporting=E_ALL & ~E_DEPRECATED
+download-options:
+  prefer-pre-built: true

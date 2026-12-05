@@ -4,18 +4,28 @@ Bia on Telegram. You talk to Bia itself, with its config, models, memory
 and sessions, from a Telegram chat. Biabot only carries messages between a
 Telegram bot and `bia --stdio`.
 
-## Setup
+## Install
 
-1. Set up Bia: `bia doctor` says Ready.
-2. Make a bot with [@BotFather](https://t.me/BotFather) and copy its token.
-3. `biabot init <token>` keeps it in `~/.bia/config.php`, under `telegram`.
-4. Run `biabot`. It prints a pairing link: open it, or send the bot the
-   code. Your account becomes the bot's owner; nobody else gets through.
+```sh
+curl -fsSL https://raw.githubusercontent.com/crabphp/biabot/main/install.sh | sh
+```
 
-`biabot service` keeps it running on Linux: a systemd user service,
-started now, with the machine, and again whenever it stops (with
-`loginctl enable-linger`, also while you are logged out). Its log:
-`journalctl --user -u biabot -f`. On macOS, run it under a launchd agent.
+It installs biabot, and Bia with it, each one file with PHP inside, in
+`~/.local/bin`; then `biabot setup` asks for:
+
+1. **The AI model**: a provider, its key and a model (`bia setup`, Bia's own).
+2. **The bot**: make one with [@BotFather](https://t.me/BotFather) (`/newbot`)
+   and paste its token.
+3. **Your account**: open the link it shows on your phone, or scan its QR
+   code (with `qrencode` installed), and press Start. You are the bot's
+   owner; nobody else gets through.
+4. **Always on**: a systemd user service on Linux (with
+   `loginctl enable-linger`, also while you are logged out), a launchd agent
+   on macOS. Its log: `journalctl --user -u biabot -f`, or
+   `~/.bia/telegram/biabot.log`.
+
+Run `biabot setup` again any time: each step already done is kept unless
+you ask otherwise.
 
 ## Use
 
